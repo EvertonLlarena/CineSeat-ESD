@@ -47,8 +47,10 @@ describe('PaymentClient', () => {
   it('opens after repeated failures, then fails fast without calling the service', async () => {
     behaviour = { status: 500 };
     const payments = client();
+    expect(payments.circuitState).toBe('closed');
     for (let i = 0; i < 4; i += 1) expect((await payments.charge(RESERVATION, 100)).outcome).toBe('unknown');
     expect(payments.circuitOpen).toBe(true);
+    expect(payments.circuitState).toBe('open');
 
     behaviour = { status: 201, body: { status: 'APPROVED' } };
     const started = performance.now();
@@ -64,6 +66,7 @@ describe('PaymentClient', () => {
 
     behaviour = { status: 201, body: { status: 'APPROVED' } };
     await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(payments.circuitState).toBe('halfOpen');
     expect(await payments.charge(RESERVATION, 100)).toEqual({ outcome: 'approved' });
     expect(payments.circuitOpen).toBe(false);
   });

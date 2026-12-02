@@ -12,8 +12,11 @@ export type ChargeResult =
   | { outcome: 'circuit_open' };
 
 /** What the reservation SAGA needs from the payment provider. */
+export type CircuitState = 'closed' | 'open' | 'halfOpen';
+
 export interface PaymentPort {
   readonly circuitOpen: boolean;
+  readonly circuitState: CircuitState;
   /** Seconds until the breaker tries again, for Retry-After. */
   readonly retryAfterSeconds: number;
   charge(reservationId: string, amountCents: number): Promise<ChargeResult>;
@@ -61,8 +64,7 @@ export class PaymentClient implements PaymentPort {
         labelNames: ['target'],
         registers: [options.registry],
         collect() {
-          const state = breaker.opened ? 'open' : breaker.halfOpen ? 'halfOpen' : 'closed';
-          this.set({ target: 'payment' }, BREAKER_STATE[state]);
+          this.set({ target: 'payment' }, BREAKER_STATE[stateOf(breaker)]);
         },
       });
       this.calls = new Counter({
@@ -76,6 +78,10 @@ export class PaymentClient implements PaymentPort {
 
   get circuitOpen(): boolean {
     return this.breaker.opened;
+  }
+
+  get circuitState(): CircuitState {
+    return stateOf(this.breaker);
   }
 
   get retryAfterSeconds(): number {
@@ -122,4 +128,8 @@ export class PaymentClient implements PaymentPort {
   private request(path: string, init: RequestInit = {}): Promise<Response> {
     return fetch(`${this.options.baseUrl}${path}`, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
   }
+}
+
+function stateOf(breaker: { opened: boolean; halfOpen: boolean }): CircuitState {
+  return breaker.opened ? 'open' : breaker.halfOpen ? 'halfOpen' : 'closed';
 }
