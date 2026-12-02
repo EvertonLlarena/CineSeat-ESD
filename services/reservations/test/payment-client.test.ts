@@ -22,8 +22,10 @@ beforeEach(async () => {
 
 afterEach(() => server.close());
 
+// 1 s leaves room for the file's first request (new connection, cold code) while every test
+// file runs in parallel; 200 ms used to make it time out now and then. The timeout test sets its own.
 const client = (options: Partial<ConstructorParameters<typeof PaymentClient>[0]> = {}) =>
-  new PaymentClient({ baseUrl, timeoutMs: 200, volumeThreshold: 4, resetTimeoutMs: 300, ...options });
+  new PaymentClient({ baseUrl, timeoutMs: 1000, volumeThreshold: 4, resetTimeoutMs: 300, ...options });
 
 describe('PaymentClient', () => {
   it('maps approvals and declines', async () => {
@@ -40,7 +42,7 @@ describe('PaymentClient', () => {
 
   it('reports a timeout as unknown, since the charge may have happened', async () => {
     behaviour = { status: 201, body: { status: 'APPROVED' }, delayMs: 500 };
-    const result = await client().charge(RESERVATION, 100);
+    const result = await client({ timeoutMs: 200 }).charge(RESERVATION, 100);
     expect(result.outcome).toBe('unknown');
   });
 
