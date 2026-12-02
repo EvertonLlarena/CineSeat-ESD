@@ -1,6 +1,6 @@
 # Plano de testes
 
-Revisa os critérios da proposta e garante que cada padrão tenha um teste. Os resultados serão registrados no Projeto 03.
+Revisa os critérios da proposta e garante que cada padrão tenha um teste. Os resultados medidos no Projeto 03 estão em [docs/results.md](results.md), junto com os scripts que os reproduzem.
 
 ## Condições comuns
 
@@ -41,5 +41,5 @@ Revisa os critérios da proposta e garante que cada padrão tenha um teste. Os r
 | Unitário e de contrato | Vitest | CI, em todo push para `main` e em todo PR |
 | Fumaça do ambiente | `scripts/smoke.sh` | CI, em todo push para `main` e em todo PR |
 | Segurança | Semgrep, Trivy | CI, em todo push para `main` e em todo PR |
-| Integração do fluxo completo | Vitest com o ambiente Compose | CI, a partir do Projeto 03 |
-| Carga e resiliência | k6, `docker stop` e `docker kill` | Sob demanda, com resultados registrados |
+| Integração | Vitest com PostgreSQL, Redis e RabbitMQ reais (`docker-compose.test.yml`) | CI, em todo push para `main` e em todo PR |
+| Carga e resiliência | k6 e scripts em `tests/load/` e `tests/resilience/`, com `docker stop` e `docker kill` | Sob demanda, com resultados registrados em [docs/results.md](results.md) |
