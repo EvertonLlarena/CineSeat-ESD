@@ -39,6 +39,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | E1 | Estratégia de travamento | Atualização condicional, `SELECT FOR UPDATE` e lock no Redis, com a mesma carga | As três corretas; o lock no Redis teve a maior vazão (cerca de 20% acima). O experimento achou e corrigiu um defeito de prazo em Reservas | — |
 | Tracing | Tracing distribuído | Uma compra pelo gateway | Um único trace com 28 spans nos 5 serviços, atravessando o RabbitMQ pelo Outbox | Sim |
 | Supply chain | Imagens assinadas com SBOM | Job `publish` do CI na `main` | Pronto e validado localmente; roda na primeira atualização da `main` | Pendente |
+| Canary | Canary com rollback | 20% do tráfego numa segunda versão de Reservas, saudável e depois com 30% de erros | Saudável: peso mantido. Com defeito: peso zerado em 10 s, 4 requisições falharam | Sim |
 
 ## Critério 1: 0 vendas duplicadas
 
@@ -303,6 +304,25 @@ Os outros 22 spans são consultas ao Postgres e chamadas ao Redis. Os 250 ms ent
 
 **Pendente:** a publicação de verdade só acontece quando a `main` avançar, e a verificação com `verify-images.sh` vem depois disso. O GHCR cria os pacotes como privados, então o dono do repositório precisa torná-los públicos para que outras pessoas possam verificá-los.
 
+## Canary
+
+**Scripts:** `tests/resilience/canary.sh`. O perfil `canary` do Compose sobe `reservations-canary`, uma segunda versão de Reservas com `RELEASE=canary` e o mesmo banco.
+
+**Como funciona:**
+
+- **Divisão:** o gateway manda `CANARY_WEIGHT` por cento do tráfego de `/api/reservations` para essa versão. O peso muda em tempo de execução, por `PUT /api/admin/canary`, só para administradores.
+- **Métrica:** o gateway conta as respostas por versão em `gateway_reservations_responses_total{release, code_class}`.
+- **Análise:** o script compara a taxa de 5xx das duas versões a cada 5 s e zera o peso quando a canary fica 5 pontos percentuais acima da estável, com pelo menos 10 requisições na janela.
+- **Versão com defeito:** é simulada com `FAULT_ERROR_RATE`, que faz o serviço responder 500 de propósito numa fração das requisições, exceto `/health` e `/metrics`.
+
+| Fase | Peso | Requisições (estável / canary) | 5xx da canary | Resultado |
+|---|---|---|---|---|
+| A. Canary saudável | 20% | 248 / 52 | 0 | Peso mantido; 150 compras confirmadas |
+| B. Canary com 30% de erros | 20% | 280 / 20 | 4 | Rollback na segunda janela, 10 s depois de o peso subir, com 36% de 5xx na canary contra 0% na estável |
+| Depois do rollback | 0% | 50 compras novas | — | 0 requisições para a canary |
+
+Nas duas fases, a invariante da SAGA passou. As 4 compras que falharam na canary venceram e foram liberadas.
+
 ## Painel do Grafana
 
 O painel **CineSeat** é provisionado automaticamente em http://localhost:3030 (pasta CineSeat), lendo o Prometheus:
@@ -339,6 +359,7 @@ docker compose up --build --detach --wait
 ./tests/resilience/p3-gateway.sh
 ./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
 ./tests/load/e1-lock-strategies.sh             # cerca de 10 min: as três estratégias
+./tests/resilience/canary.sh
 ./scripts/verify-images.sh                     # depois da publicação na main
 ```
 
