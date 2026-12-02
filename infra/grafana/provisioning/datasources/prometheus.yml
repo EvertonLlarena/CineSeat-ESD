@@ -1,6 +1,12 @@
 apiVersion: 1
+# Recreated on every start, so an existing Grafana also gets the fixed uid below.
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
 datasources:
   - name: Prometheus
+    # Fixed so the provisioned dashboards can reference it.
+    uid: prometheus
     type: prometheus
     access: proxy
     url: http://prometheus:9090

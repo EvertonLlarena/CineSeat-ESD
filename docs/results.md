@@ -85,6 +85,25 @@ O cenário rodou duas vezes, com o mesmo resultado; na primeira, as réplicas re
 
 **Leitura:** a reserva é protegida pela chave única `(user_id, idempotency_key)`, e o pagamento pela transição condicional de `HELD` para `PAYMENT_PENDING`: só um pedido consegue fazer a cobrança, e os demais recebem o estado atual.
 
+## Painel do Grafana
+
+O painel **CineSeat** é provisionado automaticamente em http://localhost:3030 (pasta CineSeat), lendo o Prometheus:
+
+| Painel | Métrica |
+|---|---|
+| Latência p95 por rota, com a linha de 300 ms | `http_request_duration_seconds` |
+| Requisições por status | `http_request_duration_seconds_count` |
+| Reservas por resultado | `reservations_total` |
+| Acerto do cache do mapa | `seatmap_requests_total` |
+| Estado do Circuit Breaker | `circuit_breaker_state` |
+| Eventos pendentes no Outbox | `outbox_pending` |
+| Filas de retry e DLQ | `rabbitmq_detailed_queue_messages_ready`, do plugin Prometheus do RabbitMQ |
+| Clientes SSE | `sse_clients` |
+| Atraso na liberação (p95), com a linha de 5 s | `seat_release_delay_seconds` |
+| Pagamentos, chamadas ao pagamento e notificações por resultado | `payments_total`, `payment_calls_total`, `notifications_total` |
+
+Para isso, o Prometheus passou a coletar as filas do RabbitMQ (`rabbitmq:15692`), e o datasource ganhou o `uid` fixo `prometheus`. O provisionamento recria o datasource a cada início, para que um Grafana já existente também receba esse `uid`.
+
 ## Como reproduzir
 
 Com o Docker e o `python3` instalados, a partir da raiz do repositório:

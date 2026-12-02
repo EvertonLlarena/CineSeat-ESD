@@ -33,3 +33,10 @@ scrape_configs:
         type: A
         refresh_interval: 5s
         port: 3004
+  # Queue depths (retry queues and DLQ) from RabbitMQ's built-in Prometheus plugin.
+  - job_name: rabbitmq
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics]
+    static_configs:
+      - targets: ['rabbitmq:15692']
