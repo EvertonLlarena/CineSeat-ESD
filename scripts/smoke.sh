@@ -21,9 +21,26 @@ echo "ok: catalog lists $movies movies through the gateway"
 email="smoke-$(date +%s%N)@example.com"
 curl -fsS -o /dev/null -X POST http://127.0.0.1:3000/auth/register -H 'content-type: application/json' \
   -d "{\"email\":\"$email\",\"name\":\"Smoke\",\"password\":\"smoke-test-1\"}"
-curl -fsS -X POST http://127.0.0.1:3000/auth/login -H 'content-type: application/json' \
-  -d "{\"email\":\"$email\",\"password\":\"smoke-test-1\"}" | grep -q '"accessToken"'
+token=$(curl -fsS -X POST http://127.0.0.1:3000/auth/login -H 'content-type: application/json' \
+  -d "{\"email\":\"$email\",\"password\":\"smoke-test-1\"}" | sed -nE 's/.*"accessToken":"([^"]+)".*/\1/p')
+[ -n "$token" ] || { echo "fail: login returned no token" >&2; exit 1; }
 echo "ok: register and login through the gateway"
+
+# Buy one seat end to end. Earlier runs may have sold seats, so try a few at random.
+session=c1a2b3c4-d5e6-4f70-8a91-b2c3d4e5f601
+reservation=""
+for _ in $(seq 1 20); do
+  seat="$(echo ABCDEFGHIJ | cut -c$((RANDOM % 10 + 1)))$((RANDOM % 12 + 1))"
+  body=$(curl -sS -X POST http://127.0.0.1:3000/api/reservations -H "authorization: Bearer $token" \
+    -H 'content-type: application/json' -H "idempotency-key: smoke-$seat-$RANDOM" \
+    -d "{\"sessionId\":\"$session\",\"seatIds\":[\"$seat\"]}")
+  reservation=$(echo "$body" | sed -nE 's/.*"id":"([^"]+)".*"status":"HELD".*/\1/p')
+  [ -n "$reservation" ] && break
+done
+[ -n "$reservation" ] || { echo "fail: could not hold any seat" >&2; exit 1; }
+curl -fsS -X POST "http://127.0.0.1:3000/api/reservations/$reservation/pay" -H "authorization: Bearer $token" \
+  | grep -q '"status":"CONFIRMED"' || { echo "fail: payment did not confirm the reservation" >&2; exit 1; }
+echo "ok: held seat $seat and confirmed the purchase through the gateway"
 
 for _ in $(seq 1 30); do
   # Zero matches is expected while Prometheus discovers the services, so it must not abort the script.
