@@ -96,6 +96,8 @@ jobs:
       id-token: write
     strategy:
       fail-fast: false
+      # GHCR once refused a manifest when five jobs pushed the same base layers at once.
+      max-parallel: 2
       matrix:
         service: [gateway, catalog, reservations, payment, notifications]
     env:
@@ -115,7 +117,13 @@ jobs:
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --tag "$image:sha-${GITHUB_SHA::7}" --tag "$image:latest" .
-          docker push --all-tags "$image"
+          # A transient "denied" from the registry is retried; a real permission error fails three times.
+          for attempt in 1 2 3; do
+            docker push --all-tags "$image" && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "push failed (attempt $attempt), retrying in 15 s"
+            sleep 15
+          done
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image:sha-${GITHUB_SHA::7}")
           echo "ref=$digest" >> "$GITHUB_OUTPUT"
           echo "Published $digest" >> "$GITHUB_STEP_SUMMARY"

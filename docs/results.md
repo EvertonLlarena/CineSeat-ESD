@@ -38,7 +38,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | P3 | Gateway | Tokens inválidos, rajadas e portas expostas | 401 e 403 corretos; 429 por usuário e por IP; só o gateway publicado | Sim |
 | E1 | Estratégia de travamento | Atualização condicional, `SELECT FOR UPDATE` e lock no Redis, com a mesma carga | As três corretas; o lock no Redis teve a maior vazão (cerca de 20% acima). O experimento achou e corrigiu um defeito de prazo em Reservas | — |
 | Tracing | Tracing distribuído | Uma compra pelo gateway | Um único trace com 28 spans nos 5 serviços, atravessando o RabbitMQ pelo Outbox | Sim |
-| Supply chain | Imagens assinadas com SBOM | Job `publish` do CI na `main` | Pronto e validado localmente; roda na primeira atualização da `main` | Pendente |
+| Supply chain | Imagens assinadas com SBOM | Job `publish` do CI na `main` | 5 imagens publicadas no GHCR, cada uma com assinatura e SBOM verificados; a do catalog precisou de uma segunda tentativa | Sim |
 | Canary | Canary com rollback | 20% do tráfego numa segunda versão de Reservas, saudável e depois com 30% de erros | Saudável: peso mantido. Com defeito: peso zerado em 10 s, 4 requisições falharam | Sim |
 
 ## Critério 1: 0 vendas duplicadas
@@ -302,7 +302,24 @@ Os outros 22 spans são consultas ao Postgres e chamadas ao Redis. Os 250 ms ent
 - O Semgrep com a configuração do CI está limpo. A primeira versão usava um workflow separado, disparado por `workflow_run`, e foi bloqueada pela regra `workflow-run-target-code-checkout`. Em vez de silenciar o alerta, a publicação virou um job do próprio CI.
 - Trivy sem achados HIGH ou CRITICAL, no repositório e na imagem.
 
-**Pendente:** a publicação de verdade só acontece quando a `main` avançar, e a verificação com `verify-images.sh` vem depois disso. O GHCR cria os pacotes como privados, então o dono do repositório precisa torná-los públicos para que outras pessoas possam verificá-los.
+**Publicação na `main` (commit `aa5bb37`, 02/12/2026):**
+
+- **Primeira tentativa:** 4 das 5 imagens foram publicadas. Na do catalog, todas as camadas subiram, mas o GHCR recusou o manifesto (`error from registry: denied`).
+- **Segunda tentativa:** só o job do catalog rodou de novo, sem nenhuma mudança, e passou. A falha foi transitória.
+- **Causa provável:** os 5 jobs da matriz enviam as mesmas camadas base ao mesmo tempo.
+- **Correção:** desde então, o push é repetido até 3 vezes, com 15 s de intervalo, e a matriz publica no máximo 2 imagens por vez.
+
+**Verificação com `scripts/verify-images.sh sha-aa5bb37`:**
+
+| Imagem | Assinatura | SBOM atestado |
+|---|---|---|
+| `ghcr.io/evertonllarena/cineseat-gateway` | Do `ci.yml` na `main` | CycloneDX, 178 componentes |
+| `ghcr.io/evertonllarena/cineseat-catalog` | Do `ci.yml` na `main` | CycloneDX, 178 componentes |
+| `ghcr.io/evertonllarena/cineseat-reservations` | Do `ci.yml` na `main` | CycloneDX, 178 componentes |
+| `ghcr.io/evertonllarena/cineseat-payment` | Do `ci.yml` na `main` | CycloneDX, 178 componentes |
+| `ghcr.io/evertonllarena/cineseat-notifications` | Do `ci.yml` na `main` | CycloneDX, 178 componentes |
+
+As 5 imagens compartilham a mesma árvore de dependências, por isso o SBOM tem o mesmo número de componentes. Uma verificação com outra identidade de workflow foi recusada, como deve ser. Os pacotes nasceram públicos, herdando a visibilidade do repositório, então qualquer pessoa pode verificá-los.
 
 ## Canary
 
@@ -360,7 +377,7 @@ docker compose up --build --detach --wait
 ./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
 ./tests/load/e1-lock-strategies.sh             # cerca de 10 min: as três estratégias
 ./tests/resilience/canary.sh
-./scripts/verify-images.sh                     # depois da publicação na main
+./scripts/verify-images.sh                     # imagens publicadas no GHCR (tag latest por padrão)
 ```
 
 Cada script sobe o ambiente no perfil de que precisa (réplicas, cache, prazos), apaga os dados de teste e confere o resultado no banco, nas métricas ou no Mailpit. O resumo do k6 fica em `tests/results/`, que não é versionado. Para usar outro projeto do Compose, defina `COMPOSE_PROJECT_NAME`.
