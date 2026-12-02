@@ -72,6 +72,18 @@ export class AmqpClient {
     void run();
   }
 
+  /** Runs fn on a short-lived channel, for administrative work such as inspecting queues. */
+  async withChannel<T>(fn: (channel: Channel) => Promise<T>): Promise<T> {
+    const connection = await this.connect();
+    const channel = await connection.createChannel();
+    channel.on('error', (error) => this.log.warn({ err: error }, 'amqp admin channel error'));
+    try {
+      return await fn(channel);
+    } finally {
+      await channel.close().catch(() => undefined);
+    }
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     await this.model?.close().catch(() => undefined);
