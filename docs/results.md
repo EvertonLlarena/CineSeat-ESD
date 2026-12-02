@@ -31,6 +31,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | E2 | Quanto o cache ajuda | Mesma carga, com e sem cache | Acerto de 98,9%; leituras em Reservas caem de 48.936 para 448 (-99%) | — |
 | 3 | 100% compensado | 1.000 compras com 30% de recusas, erros do provedor, réplica morta e timeouts | 561 confirmadas, todas com cobrança aprovada; 439 desfeitas; 0 presas; invariante limpa nas 4 rodadas | Sim |
 | 4 | Liberação em até 5 s | 300 reservas abandonadas, 3 réplicas | p95 de 1,08 s, máximo de 1,41 s; 300 de 300 em até 5 s | Sim |
+| 5 | Circuit Breaker | Pagamento parado e depois lento | Abre após 10 falhas; 503 com p95 de 5,8 ms; mapa inalterado; fecha sozinho. **Não abre com tráfego baixo** | Sim, com ressalva |
 | 6 | Idempotência | 50 reenvios simultâneos e 50 pagamentos simultâneos | 1 reserva e 1 cobrança | Sim |
 
 ## Critério 1: 0 vendas duplicadas
@@ -115,6 +116,27 @@ Nas 4 rodadas, as 7 verificações da invariante passaram, e as cobranças aprov
 
 **Leitura:** a varredura roda a cada 1 s, então o atraso esperado é de até cerca de 1 s mais o tempo da transação. As 3 réplicas varrem ao mesmo tempo, e a atualização condicional garante que cada reserva seja liberada uma única vez. O mapa de assentos já mostra uma reserva vencida como livre antes da varredura, porque a consulta compara o prazo com a hora atual.
 
+## Critério 5: Circuit Breaker
+
+**Script:** `tests/resilience/criterion5-breaker.sh`.
+
+**Cenário:** 1 réplica de Reservas, porque cada réplica tem o seu próprio breaker. Configuração padrão: timeout de 2 s; abre com 50% de falhas em 10 s, com no mínimo 10 chamadas; tenta de novo depois de 15 s. Duas falhas, uma de cada vez: o pagamento parado (`docker compose stop payment`) e o pagamento lento (latência de 3.000 ms injetada, acima do timeout).
+
+| Medida | Pagamento parado | Pagamento lento |
+|---|---|---|
+| 6 pagamentos em sequência, de um único usuário | 6 respostas 202 de 2,0 s cada; o circuito **continua fechado** | — |
+| Rajada de 10 pagamentos simultâneos | 10 respostas 202 (timeout) | 10 respostas 202 (timeout) |
+| Rajada seguinte | 10 respostas 503 em até 25 ms | 10 respostas 503 em até 37 ms |
+| 20 pagamentos com o circuito aberto | 20 respostas 503, p95 de 5,8 ms, máximo de 6 ms | 20 respostas 503, p95 de 7,1 ms, máximo de 9 ms |
+| p95 do mapa de assentos (linha de base: 5,9 ms) | 6,7 ms | 4,8 ms |
+| Meio-aberto e recuperação | Pagamento de teste aprovado (200), circuito fechado | Pagamento de teste aprovado (200), circuito fechado |
+
+Depois do teste, a invariante da SAGA passou: as 16 cobranças sem resposta do pagamento parado foram anuladas e as reservas liberadas; as 10 cobranças lentas, que o pagamento aprovou depois do timeout, foram confirmadas pela varredura; as 60 reservas recusadas com 503 voltaram ao estado anterior e venceram.
+
+**Resultado negativo:** com tráfego baixo, o circuito não abre. Cada chamada que falha leva os 2 s do timeout, então um usuário sozinho faz no máximo 5 chamadas na janela de 10 s, abaixo do mínimo de 10. Nesse caso, cada pagamento espera 2 s e recebe 202, e a varredura resolve a cobrança depois. O sistema continua correto, mas o usuário não recebe a resposta rápida do critério. A calibração desse mínimo fica para o ADR-003.
+
+**Outra observação, do critério 3:** no meio-aberto, só uma chamada de teste passa por vez. Se o pagamento estiver lento, os pedidos simultâneos que chegam à réplica durante esse teste recebem 503, mesmo sem nenhuma falha nova. Também é um ponto para o ADR-003.
+
 ## Critério 6: idempotência
 
 **Script:** `tests/load/criterion6-idempotency.sh` (k6: `criterion6-idempotency.js`).
@@ -160,6 +182,7 @@ docker compose up --build --detach --wait
 ./tests/load/criterion2-seat-map.sh            # cerca de 12 min: com e sem cache
 ./tests/resilience/criterion3-saga.sh          # cerca de 15 min: 4 rodadas de 250 compras
 ./tests/resilience/criterion4-release.sh
+./tests/resilience/criterion5-breaker.sh
 ./tests/load/criterion6-idempotency.sh
 ./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
 ```
