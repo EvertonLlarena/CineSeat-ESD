@@ -6,6 +6,7 @@ import { createMetrics } from './metrics.js';
 import type { PaymentPort } from './payment-client.js';
 import { Reservations, toView } from './reservations.js';
 import { PurchaseSaga } from './saga.js';
+import { conditionalLock, type SeatLock } from './seat-locks.js';
 
 export interface ReservationOptions {
   pool: Pool;
@@ -14,6 +15,8 @@ export interface ReservationOptions {
   payments: PaymentPort | ((registry: Registry) => PaymentPort);
   holdSeconds?: number;
   paymentGraceSeconds?: number;
+  /** How seat contention is decided (experiment E1); the conditional update by default. */
+  seatLock?: SeatLock;
   logger?: boolean;
 }
 
@@ -23,7 +26,8 @@ const IdempotencyKey = z.string().min(1).max(128);
 export function buildApp(options: ReservationOptions): FastifyInstance & { saga: PurchaseSaga; payments: PaymentPort } {
   const app = createService({ name: 'reservations', logger: options.logger });
   const metrics = createMetrics(app.metrics);
-  const reservations = new Reservations(options.pool, metrics, options.holdSeconds ?? 300);
+  const seatLock = options.seatLock ?? conditionalLock;
+  const reservations = new Reservations(options.pool, metrics, options.holdSeconds ?? 300, seatLock);
   const payments = typeof options.payments === 'function' ? options.payments(app.metrics) : options.payments;
   const saga = new PurchaseSaga(options.pool, payments, metrics, options.paymentGraceSeconds ?? 60);
   const auth = authenticate(options.keys);
@@ -92,7 +96,7 @@ export function buildApp(options: ReservationOptions): FastifyInstance & { saga:
   // Internal: what the demo panel shows, reached only through the gateway's admin routes.
   app.get('/admin/status', async () => {
     const { rows } = await options.pool.query<{ n: number }>('SELECT count(*)::int AS n FROM outbox WHERE published_at IS NULL');
-    return { circuit: payments.circuitState, outboxPending: rows[0]!.n };
+    return { circuit: payments.circuitState, outboxPending: rows[0]!.n, seatLockStrategy: seatLock.strategy };
   });
 
   // Internal: the Catalog composes the seat map from the layout and these states.

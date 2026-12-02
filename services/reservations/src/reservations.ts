@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { SESSIONS, type CreateReservationRequest, type ReservationStatus } from '@cineseat/contracts';
-import { withTransaction, type AuthUser, type Pool, type PoolClient } from '@cineseat/service-kit';
+import { withTransaction, type AuthUser, type Pool } from '@cineseat/service-kit';
 import { enqueue, newEvent } from './events.js';
 import type { ReservationMetrics } from './metrics.js';
+import { SeatUnavailable, conditionalLock, type SeatLock } from './seat-locks.js';
 
 export interface ReservationRow {
   id: string;
@@ -40,12 +41,6 @@ export type CreateResult =
   | { kind: 'key_reused' }
   | { kind: 'session_not_found' };
 
-class SeatUnavailable extends Error {
-  constructor(readonly seatId: string) {
-    super(`seat ${seatId} is not available`);
-  }
-}
-
 /** Seats sort by row, then number, so every request locks them in the same order. */
 export function compareSeats(a: string, b: string): number {
   return a[0]!.localeCompare(b[0]!) || Number(a.slice(1)) - Number(b.slice(1));
@@ -56,11 +51,13 @@ export class Reservations {
     private readonly pool: Pool,
     private readonly metrics: ReservationMetrics,
     private readonly holdSeconds: number,
+    private readonly seatLock: SeatLock = conditionalLock,
   ) {}
 
   /**
-   * Holds every requested seat or none. Each seat is taken by a conditional update
-   * (ADR-001); the idempotency key makes a retried request return the same reservation.
+   * Holds every requested seat or none. By default each seat is taken by a conditional
+   * update (ADR-001); SEAT_LOCK_STRATEGY swaps in the alternatives of experiment E1. The
+   * idempotency key makes a retried request return the same reservation.
    */
   async create(user: AuthUser, input: CreateReservationRequest, idempotencyKey: string): Promise<CreateResult> {
     const session = SESSIONS.find((s) => s.id === input.sessionId);
@@ -71,7 +68,7 @@ export class Reservations {
     if (previous) return this.replay(previous, input.sessionId, seatIds);
 
     try {
-      const reservation = await withTransaction(this.pool, async (client) => {
+      const reservation = await this.seatLock.around(session.id, seatIds, () => withTransaction(this.pool, async (client) => {
         const { rows } = await client.query<ReservationRow>(
           `INSERT INTO reservations
              (id, user_id, user_email, user_name, session_id, seat_ids, amount_cents, status, expires_at, idempotency_key)
@@ -80,7 +77,8 @@ export class Reservations {
           [randomUUID(), user.id, user.email, user.name, session.id, seatIds, session.priceCents * seatIds.length, this.holdSeconds, idempotencyKey],
         );
         const created = rows[0]!;
-        for (const seatId of seatIds) await this.takeSeat(client, created, seatId);
+        const hold = { reservationId: created.id, sessionId: created.session_id, expiresAt: created.expires_at };
+        for (const seatId of seatIds) await this.seatLock.take(client, hold, seatId);
         await enqueue(
           client,
           newEvent('seat.held', {
@@ -91,7 +89,7 @@ export class Reservations {
           }),
         );
         return created;
-      });
+      }));
       this.metrics.outcomes.inc({ outcome: 'held' });
       return { kind: 'created', reservation };
     } catch (error) {
@@ -130,17 +128,6 @@ export class Reservations {
       [sessionId],
     );
     return rows.map((r) => ({ id: r.seat_id, status: r.status })).sort((a, b) => compareSeats(a.id, b.id));
-  }
-
-  private async takeSeat(client: PoolClient, reservation: ReservationRow, seatId: string): Promise<void> {
-    const { rowCount } = await client.query(
-      `UPDATE session_seats
-       SET status = 'HELD', reservation_id = $1, hold_expires_at = $2, updated_at = now()
-       WHERE session_id = $3 AND seat_id = $4
-         AND (status = 'AVAILABLE' OR (status = 'HELD' AND hold_expires_at < now()))`,
-      [reservation.id, reservation.expires_at, reservation.session_id, seatId],
-    );
-    if (rowCount !== 1) throw new SeatUnavailable(seatId);
   }
 
   private async findByKey(userId: string, key: string): Promise<ReservationRow | undefined> {
