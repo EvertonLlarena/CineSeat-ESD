@@ -33,6 +33,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | 4 | Liberação em até 5 s | 300 reservas abandonadas, 3 réplicas | p95 de 1,08 s, máximo de 1,41 s; 300 de 300 em até 5 s | Sim |
 | 5 | Circuit Breaker | Pagamento parado e depois lento | Abre após 10 falhas; 503 com p95 de 5,8 ms; mapa inalterado; fecha sozinho. **Não abre com tráfego baixo** | Sim, com ressalva |
 | 6 | Idempotência | 50 reenvios simultâneos e 50 pagamentos simultâneos | 1 reserva e 1 cobrança | Sim |
+| P3 | Gateway | Tokens inválidos, rajadas e portas expostas | 401 e 403 corretos; 429 por usuário e por IP; só o gateway publicado | Sim |
 
 ## Critério 1: 0 vendas duplicadas
 
@@ -153,6 +154,25 @@ Depois do teste, a invariante da SAGA passou: as 16 cobranças sem resposta do p
 
 **Leitura:** a reserva é protegida pela chave única `(user_id, idempotency_key)`, e o pagamento pela transição condicional de `HELD` para `PAYMENT_PENDING`: só um pedido consegue fazer a cobrança, e os demais recebem o estado atual.
 
+## P3: gateway
+
+**Script:** `tests/resilience/p3-gateway.sh`. Recria o gateway com limite de 20 requisições por minuto e tokens de 10 s, e restaura os padrões no fim.
+
+| Verificação | Resultado |
+|---|---|
+| Sem token: criar reserva, listar reservas, rota de admin | 401, 401, 401 |
+| Payload alterado para `role: admin` (rota de admin e de usuário) | 401, 401 |
+| Assinatura alterada | 401 |
+| Token sem assinatura (`alg: none`) | 401 |
+| Token de usuário numa rota de admin | 403 |
+| Token válido | 200 |
+| Token depois de vencer | 401 |
+| 25 requisições de um usuário, limite 20 | 20 respostas 200 e 5 respostas 429 |
+| 25 requisições anônimas do mesmo IP | 429 depois do limite do IP, com `Retry-After` |
+| Portas de Catálogo, Reservas, Pagamento, Notificações, Postgres, Redis e AMQP no host | Nenhuma publicada; só o gateway responde |
+
+Para testar o token vencido, o Compose passou a repassar `ACCESS_TOKEN_TTL_SECONDS` ao gateway (padrão de 3.600 s, sem mudança de comportamento).
+
 ## Painel do Grafana
 
 O painel **CineSeat** é provisionado automaticamente em http://localhost:3030 (pasta CineSeat), lendo o Prometheus:
@@ -184,6 +204,7 @@ docker compose up --build --detach --wait
 ./tests/resilience/criterion4-release.sh
 ./tests/resilience/criterion5-breaker.sh
 ./tests/load/criterion6-idempotency.sh
+./tests/resilience/p3-gateway.sh
 ./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
 ```
 
