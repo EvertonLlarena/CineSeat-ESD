@@ -1,6 +1,86 @@
-import { createService } from '@cineseat/service-kit';
-import type { FastifyInstance } from 'fastify';
+import httpProxy from '@fastify/http-proxy';
+import rateLimit from '@fastify/rate-limit';
+import { LoginRequest, RegisterRequest, parseOrReply } from '@cineseat/contracts';
+import { createKeySource, createService, verifyAccessToken, type Pool } from '@cineseat/service-kit';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { Redis } from 'ioredis';
+import { signAccessToken, type SigningKeys } from './keys.js';
+import { EmailTakenError, authenticateUser, createUser } from './users.js';
 
-export function buildApp(options: { logger?: boolean } = {}): FastifyInstance {
-  return createService({ name: 'gateway', ...options });
+export interface GatewayOptions {
+  pool: Pool;
+  keys: SigningKeys;
+  catalogUrl: string;
+  reservationsUrl: string;
+  redis?: Redis;
+  rateLimitMax?: number;
+  rateLimitWindowMs?: number;
+  accessTokenTtlSeconds?: number;
+  logger?: boolean;
+}
+
+const UNLIMITED_PATHS = ['/health', '/metrics', '/.well-known/jwks.json'];
+
+export async function buildApp(options: GatewayOptions): Promise<FastifyInstance> {
+  const app = createService({ name: 'gateway', logger: options.logger });
+  const ttl = options.accessTokenTtlSeconds ?? 3600;
+  const verifyKeys = createKeySource(options.keys.jwks);
+
+  // Authenticated callers are limited per user, everyone else per IP. Only tokens this
+  // gateway signed count, so a forged token cannot dodge the limit. If Redis is down the
+  // limiter lets requests through (fail open, see ADR-005).
+  await app.register(rateLimit, {
+    global: true,
+    max: options.rateLimitMax ?? 300,
+    timeWindow: options.rateLimitWindowMs ?? 60_000,
+    redis: options.redis,
+    nameSpace: 'cineseat-rate-limit-',
+    skipOnError: true,
+    allowList: (request) => UNLIMITED_PATHS.includes(request.url.split('?')[0] ?? ''),
+    keyGenerator: async (request: FastifyRequest) => {
+      const header = request.headers.authorization;
+      if (header?.startsWith('Bearer ')) {
+        try {
+          const user = await verifyAccessToken(header.slice('Bearer '.length), verifyKeys);
+          return `user:${user.id}`;
+        } catch {
+          // Fall through to the IP key.
+        }
+      }
+      return `ip:${request.ip}`;
+    },
+  });
+
+  app.get('/.well-known/jwks.json', async () => options.keys.jwks);
+
+  app.post('/auth/register', async (request, reply) => {
+    const body = parseOrReply(RegisterRequest, request.body, reply);
+    if (!body) return reply;
+    try {
+      const user = await createUser(options.pool, body);
+      return reply.code(201).send({ id: user.id, email: user.email, name: user.name });
+    } catch (error) {
+      if (error instanceof EmailTakenError) {
+        return reply.code(409).send({ error: 'email_taken', message: 'This email is already registered' });
+      }
+      throw error;
+    }
+  });
+
+  app.post('/auth/login', async (request, reply) => {
+    const body = parseOrReply(LoginRequest, request.body, reply);
+    if (!body) return reply;
+    const user = await authenticateUser(options.pool, body.email, body.password);
+    if (!user) return reply.code(401).send({ error: 'invalid_credentials' });
+    return { accessToken: await signAccessToken(options.keys, user, ttl), tokenType: 'Bearer', expiresIn: ttl };
+  });
+
+  await app.register(httpProxy, { upstream: options.catalogUrl, prefix: '/api/catalog', rewritePrefix: '' });
+  await app.register(httpProxy, {
+    upstream: options.reservationsUrl,
+    prefix: '/api/reservations',
+    rewritePrefix: '/reservations',
+  });
+
+  return app;
 }
