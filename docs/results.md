@@ -29,6 +29,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | 1 | 0 vendas duplicadas | 1.000 tentativas simultâneas no mesmo assento, 3 réplicas | 1 sucesso, 999 respostas 409, 0 erros; 1 reserva no banco | Sim |
 | 2 | p95 < 300 ms no mapa | 200 VUs por 5 min, com 1 compra por segundo | p95 de 7,6 ms com cache e 12,7 ms sem cache | Sim |
 | E2 | Quanto o cache ajuda | Mesma carga, com e sem cache | Acerto de 98,9%; leituras em Reservas caem de 48.936 para 448 (-99%) | — |
+| 3 | 100% compensado | 1.000 compras com 30% de recusas, erros do provedor, réplica morta e timeouts | 561 confirmadas, todas com cobrança aprovada; 439 desfeitas; 0 presas; invariante limpa nas 4 rodadas | Sim |
 | 6 | Idempotência | 50 reenvios simultâneos e 50 pagamentos simultâneos | 1 reserva e 1 cobrança | Sim |
 
 ## Critério 1: 0 vendas duplicadas
@@ -68,6 +69,35 @@ O cenário rodou duas vezes, com o mesmo resultado; na primeira, as réplicas re
 | Compras confirmadas durante a carga | 301 | 301 |
 
 **Leitura:** o critério passa com folga nas duas configurações, porque cerca de 200 leituras por segundo cabem bem num Catálogo e num Reservas locais. O cache quase dobra a velocidade do mapa, mas o ganho principal é outro: tira 99% das leituras de Reservas, que é o serviço que decide a venda. Sem cache, cada leitura do mapa vira uma consulta em Reservas.
+
+## Critério 3: 100% compensado
+
+**Scripts:** `tests/resilience/criterion3-saga.sh`, que roda as compras com `tests/load/purchases.js`, e `tests/resilience/saga-invariant.sh`, que confere os dois bancos.
+
+**Cenário:** 3 réplicas de Reservas, `HOLD_SECONDS=30`, 1.000 compras em 4 rodadas de 250, a 10 por segundo, cada uma num assento diferente. O seed tem 360 assentos, então os dados são apagados entre as rodadas. Em todas, o pagamento recusa 30% das cobranças. Cada rodada começa com as réplicas reiniciadas, para nenhuma herdar o estado do Circuit Breaker da anterior. Ao fim de cada rodada, o script espera a SAGA resolver todas as reservas e confere a invariante:
+
+- nenhuma reserva `CONFIRMED` sem cobrança `APPROVED`;
+- nenhuma cobrança `APPROVED` sem reserva `CONFIRMED`;
+- nenhuma reserva presa em `HELD` ou `PAYMENT_PENDING` depois do prazo;
+- assentos coerentes com as reservas: `SOLD` só para `CONFIRMED`, `HELD` só para reservas em aberto.
+
+| Rodada | O que acontece | Respostas do pagamento | Estado final |
+|---|---|---|---|
+| 1 | Só recusas | 171 aprovadas (200), 79 recusadas (402) | 171 confirmadas, 79 liberadas por recusa |
+| 2 | Recusas e 10% de erros do provedor | 156 aprovadas, 65 recusadas, 29 sem resposta (202) | 156 confirmadas, 65 liberadas por recusa, 29 anuladas e liberadas |
+| 3 | Recusas, cobrança de 1 s e `docker kill` da réplica com mais cobranças aos 8 s, religada aos 18 s | 184 aprovadas, 62 recusadas, 4 interrompidas pelo kill (5xx do gateway) | 187 confirmadas, 63 liberadas por recusa: as 4 interrompidas foram resolvidas pelas outras réplicas (3 aprovadas, 1 recusada) |
+| 4 | Recusas e, dos 5 aos 13 s, cobrança de 2,5 s (timeout de 2 s) | 21 aprovadas, 15 recusadas, 40 sem resposta, 174 com circuito aberto (503) | 47 confirmadas, 29 liberadas por recusa, 174 vencidas e liberadas |
+| **Total** | | | **561 confirmadas, 236 recusadas, 29 anuladas, 174 vencidas** |
+
+Nas 4 rodadas, as 7 verificações da invariante passaram, e as cobranças aprovadas somam exatamente as 561 reservas confirmadas.
+
+**Leitura:**
+
+- **Rodada 2:** o erro do provedor deixa a cobrança sem resposta. A reserva fica em `PAYMENT_PENDING` e, depois do prazo de 60 s, a varredura consulta o pagamento, não encontra a cobrança, anula e libera.
+- **Rodada 3:** as cobranças interrompidas pelo kill ficaram em `PAYMENT_PENDING` sem dono, e as réplicas sobreviventes as resolveram pela varredura com lease: o pagamento tinha aprovado 3 delas, que foram confirmadas, e recusado 1, que foi liberada.
+- **Rodada 4:** é o caso ambíguo do ADR-002. Das 40 cobranças sem resposta, 26 tinham sido aprovadas pelo pagamento depois do timeout e foram confirmadas pela varredura, e as outras 14 terminaram recusadas. O circuito abriu, e as 174 reservas recusadas com 503 voltaram ao estado anterior e venceram depois de 30 s.
+
+**Observação:** numa execução anterior, sem o reinício das réplicas entre as rodadas, uma réplica herdou o circuito em meio-aberto da rodada 4 da execução de antes. No meio-aberto, o `opossum` deixa passar uma única chamada de teste por vez; com a cobrança de 1 s, os pedidos simultâneos que chegaram à mesma réplica durante esse teste receberam 503. Todas essas reservas foram compensadas, mas o efeito entra no critério 5.
 
 ## Critério 6: idempotência
 
@@ -112,7 +142,9 @@ Com o Docker e o `python3` instalados, a partir da raiz do repositório:
 docker compose up --build --detach --wait
 ./tests/load/criterion1-same-seat.sh
 ./tests/load/criterion2-seat-map.sh            # cerca de 12 min: com e sem cache
+./tests/resilience/criterion3-saga.sh          # cerca de 15 min: 4 rodadas de 250 compras
 ./tests/load/criterion6-idempotency.sh
+./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
 ```
 
 Cada script sobe o ambiente no perfil de que precisa (réplicas, cache, prazos), apaga os dados de teste e confere o resultado no banco, nas métricas ou no Mailpit. O resumo do k6 fica em `tests/results/`, que não é versionado. Para usar outro projeto do Compose, defina `COMPOSE_PROJECT_NAME`.
