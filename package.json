@@ -12,7 +12,10 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "lint": "eslint .",
-    "test": "npm run build && vitest run"
+    "test": "npm run build && vitest run",
+    "test:int": "npm run build && vitest run -c vitest.int.config.ts",
+    "test:infra:up": "docker compose -f docker-compose.test.yml up --detach --wait",
+    "test:infra:down": "docker compose -f docker-compose.test.yml down --volumes"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
