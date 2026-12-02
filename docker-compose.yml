@@ -117,6 +117,20 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-cineseat}:${POSTGRES_PASSWORD:-cineseat}@postgres:5432/notifications
       REDIS_URL: redis://redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-cineseat}:${RABBITMQ_PASSWORD:-cineseat}@rabbitmq:5672
+      SMTP_URL: smtp://mailpit:1025
+      RETRY_DELAYS_MS: ${RETRY_DELAYS_MS:-5000,30000,120000}
+      NOTIFY_FAILURE_RATE: ${NOTIFY_FAILURE_RATE:-0}
+
+  # Simulated e-mail provider: every message the system sends shows up at localhost:8025.
+  mailpit:
+    image: axllent/mailpit:v1.34
+    ports:
+      - 127.0.0.1:8025:8025
+    healthcheck:
+      test: [CMD, /mailpit, readyz]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   prometheus:
     image: prom/prometheus:v3.5.0
