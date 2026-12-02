@@ -41,10 +41,15 @@ describe('OutboxRelay', () => {
   it('publishes pending events with their event id and marks them published', async () => {
     const queue = `relay-test-${randomUUID()}`;
     const received: { type: string; messageId: string }[] = [];
+    // Publish only once the queue is bound: a fixed delay was sometimes too short when every
+    // test file runs at the same time, and the event went to a queue that did not exist yet.
+    let bound!: () => void;
+    const queueBound = new Promise<void>((resolve) => (bound = resolve));
     amqp.consume(
       async (channel) => {
         await channel.assertQueue(queue, { exclusive: true });
         await channel.bindQueue(queue, EVENTS_EXCHANGE, 'seat.#');
+        bound();
         return queue;
       },
       async (message, channel) => {
@@ -52,7 +57,7 @@ describe('OutboxRelay', () => {
         channel.ack(message);
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await queueBound;
     const reservationId = await holdSeat('H1');
 
     const relay = new OutboxRelay(pool, amqp, app.log, 50, app.metrics);
