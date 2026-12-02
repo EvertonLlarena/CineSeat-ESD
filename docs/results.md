@@ -33,6 +33,8 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | 4 | Liberação em até 5 s | 300 reservas abandonadas, 3 réplicas | p95 de 1,08 s, máximo de 1,41 s; 300 de 300 em até 5 s | Sim |
 | 5 | Circuit Breaker | Pagamento parado e depois lento | Abre após 10 falhas; 503 com p95 de 5,8 ms; mapa inalterado; fecha sozinho. **Não abre com tráfego baixo** | Sim, com ressalva |
 | 6 | Idempotência | 50 reenvios simultâneos e 50 pagamentos simultâneos | 1 reserva e 1 cobrança | Sim |
+| P1 | Outbox | RabbitMQ parado por 50 s durante as compras | 106 compras confirmadas com o broker fora; 480 eventos publicados depois; 240 de 240 e-mails | Sim |
+| P2 | Retry e DLQ | Falha temporária e permanente do e-mail | Entrega após retry; DLQ após 3 tentativas; replay sem e-mail duplicado | Sim |
 | P3 | Gateway | Tokens inválidos, rajadas e portas expostas | 401 e 403 corretos; 429 por usuário e por IP; só o gateway publicado | Sim |
 
 ## Critério 1: 0 vendas duplicadas
@@ -154,6 +156,35 @@ Depois do teste, a invariante da SAGA passou: as 16 cobranças sem resposta do p
 
 **Leitura:** a reserva é protegida pela chave única `(user_id, idempotency_key)`, e o pagamento pela transição condicional de `HELD` para `PAYMENT_PENDING`: só um pedido consegue fazer a cobrança, e os demais recebem o estado atual.
 
+## P1: RabbitMQ fora do ar durante as compras
+
+**Script:** `tests/resilience/p1-broker-down.sh`.
+
+**Cenário:** 2 réplicas de Reservas. 240 compras a 2 por segundo. Aos 20 s, `docker compose stop rabbitmq`; 50 s depois, `docker compose start rabbitmq`.
+
+| Medida | Resultado |
+|---|---|
+| Compras durante a carga | 240 reservas e 240 pagamentos aprovados (200), sem erro |
+| Compras confirmadas com o broker fora | 106 |
+| Eventos pendentes no Outbox no fim da queda | 218 |
+| Eventos publicados depois da volta | 480 de 480 |
+| E-mails de confirmação enviados | 240 de 240, um por compra |
+
+**Leitura:** o Outbox desacopla a venda da mensageria (ADR-004). Com o broker fora, as compras continuam e os eventos esperam no banco; quando ele volta, o publicador esvazia a fila e as notificações chegam sem perda e sem duplicata.
+
+## P2: retry e DLQ
+
+**Script:** `tests/resilience/p2-dlq.sh`.
+
+**Cenário:** falha injetada no envio de e-mail (`failureRate`). Para o teste durar segundos, os atrasos de retry foram encurtados para 2, 4 e 8 s; o padrão é 5 s, 30 s e 2 min, e a topologia é a mesma.
+
+| Caso | Resultado |
+|---|---|
+| A. Falha temporária | A primeira tentativa falhou e foi para a fila de retry; com o envio de volta, o e-mail chegou uma vez, e a DLQ ficou vazia |
+| B. Falha permanente | 3 retries e depois a DLQ, com o cabeçalho `x-last-error: injected e-mail failure` e `x-attempt: 3`; nenhum e-mail enviado |
+| B. Reprocessamento | Com o envio de volta, `POST /admin/dlq/replay` reprocessou 1 mensagem, e o e-mail chegou |
+| B. Entrega duplicada | A mesma mensagem publicada de novo foi descartada (`notifications_total{result="duplicate"}`); continuou havendo um único e-mail |
+
 ## P3: gateway
 
 **Script:** `tests/resilience/p3-gateway.sh`. Recria o gateway com limite de 20 requisições por minuto e tokens de 10 s, e restaura os padrões no fim.
@@ -204,6 +235,8 @@ docker compose up --build --detach --wait
 ./tests/resilience/criterion4-release.sh
 ./tests/resilience/criterion5-breaker.sh
 ./tests/load/criterion6-idempotency.sh
+./tests/resilience/p1-broker-down.sh
+./tests/resilience/p2-dlq.sh
 ./tests/resilience/p3-gateway.sh
 ./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
 ```
