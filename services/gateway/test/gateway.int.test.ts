@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,6 +17,7 @@ let redis: Redis;
 let keys: SigningKeys;
 let upstream: FastifyInstance;
 let app: FastifyInstance;
+let webRoot: string;
 
 beforeAll(async () => {
   database = await createTestDatabase();
@@ -25,7 +29,12 @@ beforeAll(async () => {
   upstream = Fastify();
   upstream.get('/movies', async () => ({ from: 'catalog' }));
   upstream.get('/reservations/:id', async (request) => ({ from: 'reservations', params: request.params }));
+  upstream.get('/admin/faults', async () => ({ from: 'admin' }));
   const upstreamUrl = await upstream.listen({ port: 0, host: '127.0.0.1' });
+  webRoot = await mkdtemp(join(tmpdir(), 'web-'));
+  await mkdir(join(webRoot, 'assets'));
+  await writeFile(join(webRoot, 'index.html'), '<!doctype html><title>CineSeat</title>');
+  await writeFile(join(webRoot, 'assets', 'app.js'), 'console.log(1)');
 
   app = await buildApp({
     pool,
@@ -33,6 +42,8 @@ beforeAll(async () => {
     redis,
     catalogUrl: upstreamUrl,
     reservationsUrl: upstreamUrl,
+    paymentUrl: upstreamUrl,
+    webRoot,
     rateLimitMax: 5,
     rateLimitWindowMs: 60_000,
     logger: false,
@@ -125,5 +136,43 @@ describe('rate limiting', () => {
     for (let i = 0; i < 8; i += 1) {
       expect((await app.inject({ url: '/health', remoteAddress: ip })).statusCode).toBe(200);
     }
+  });
+});
+
+describe('admin routes', () => {
+  async function tokenFor(role: 'admin' | 'customer') {
+    const address = role === 'admin' ? 'admin@routes.local' : email();
+    if (role === 'admin') await ensureAdmin(pool, address, 'admin-pass');
+    else await register({ email: address, name: 'Ana', password: 'cinema123' });
+    return (await login({ email: address, password: role === 'admin' ? 'admin-pass' : 'cinema123' })).json().accessToken as string;
+  }
+  const admin = (token?: string) =>
+    app.inject({ url: '/api/admin/payment/faults', remoteAddress: randomIp(), headers: token ? { authorization: `Bearer ${token}` } : {} });
+
+  it('lets administrators through', async () => {
+    const response = await admin(await tokenFor('admin'));
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ from: 'admin' });
+  });
+
+  it('refuses customers with 403 and anonymous callers with 401', async () => {
+    expect((await admin(await tokenFor('customer'))).statusCode).toBe(403);
+    expect((await admin()).statusCode).toBe(401);
+  });
+});
+
+describe('web app', () => {
+  it('serves the app, its assets and client-side routes', async () => {
+    const home = await app.inject({ url: '/', remoteAddress: randomIp() });
+    expect(home.statusCode).toBe(200);
+    expect(home.body).toContain('<title>CineSeat</title>');
+    expect((await app.inject({ url: '/assets/app.js', remoteAddress: randomIp() })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/sessions/abc', remoteAddress: randomIp() })).body).toContain('CineSeat');
+  });
+
+  it('keeps unknown API paths as JSON 404s', async () => {
+    const response = await app.inject({ url: '/api/unknown', remoteAddress: randomIp() });
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ error: 'not_found' });
   });
 });

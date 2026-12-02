@@ -1,7 +1,10 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import httpProxy from '@fastify/http-proxy';
 import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
 import { LoginRequest, RegisterRequest, parseOrReply } from '@cineseat/contracts';
-import { createKeySource, createService, verifyAccessToken, type Pool } from '@cineseat/service-kit';
+import { authenticate, createKeySource, createService, verifyAccessToken, type Pool } from '@cineseat/service-kit';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { signAccessToken, type SigningKeys } from './keys.js';
@@ -12,6 +15,10 @@ export interface GatewayOptions {
   keys: SigningKeys;
   catalogUrl: string;
   reservationsUrl: string;
+  paymentUrl?: string;
+  notificationsUrl?: string;
+  /** Folder with the built web app, served at the root. */
+  webRoot?: string;
   redis?: Redis;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
@@ -20,6 +27,7 @@ export interface GatewayOptions {
 }
 
 const UNLIMITED_PATHS = ['/health', '/metrics', '/.well-known/jwks.json'];
+const STATIC_FILE = /^\/(assets\/|favicon|[^/]+\.(?:js|css|svg|png|ico|webmanifest)$)/;
 
 export async function buildApp(options: GatewayOptions): Promise<FastifyInstance> {
   const app = createService({ name: 'gateway', logger: options.logger });
@@ -36,7 +44,10 @@ export async function buildApp(options: GatewayOptions): Promise<FastifyInstance
     redis: options.redis,
     nameSpace: 'cineseat-rate-limit-',
     skipOnError: true,
-    allowList: (request) => UNLIMITED_PATHS.includes(request.url.split('?')[0] ?? ''),
+    allowList: (request) => {
+      const path = request.url.split('?')[0] ?? '';
+      return UNLIMITED_PATHS.includes(path) || STATIC_FILE.test(path);
+    },
     keyGenerator: async (request: FastifyRequest) => {
       const header = request.headers.authorization;
       if (header?.startsWith('Bearer ')) {
@@ -81,6 +92,29 @@ export async function buildApp(options: GatewayOptions): Promise<FastifyInstance
     prefix: '/api/reservations',
     rewritePrefix: '/reservations',
   });
+
+  // Administrative routes for the demo panel. Only admins pass; the services behind them
+  // are not published outside the Compose network.
+  const adminOnly = authenticate(verifyKeys, { role: 'admin' });
+  const adminTargets = [
+    ['/api/admin/payment', options.paymentUrl],
+    ['/api/admin/notifications', options.notificationsUrl],
+    ['/api/admin/reservations', options.reservationsUrl],
+  ] as const;
+  for (const [prefix, upstream] of adminTargets) {
+    if (upstream) await app.register(httpProxy, { upstream, prefix, rewritePrefix: '/admin', preHandler: adminOnly });
+  }
+
+  if (options.webRoot && existsSync(join(options.webRoot, 'index.html'))) {
+    await app.register(fastifyStatic, { root: options.webRoot, wildcard: false });
+    // Client-side routes all load the app; unknown API paths stay JSON 404s.
+    app.setNotFoundHandler((request, reply) => {
+      if (request.method === 'GET' && !request.url.startsWith('/api/') && !request.url.startsWith('/auth/')) {
+        return reply.type('text/html').sendFile('index.html');
+      }
+      return reply.code(404).send({ error: 'not_found' });
+    });
+  }
 
   return app;
 }
