@@ -42,6 +42,19 @@ curl -fsS -X POST "http://127.0.0.1:3000/api/reservations/$reservation/pay" -H "
   | grep -q '"status":"CONFIRMED"' || { echo "fail: payment did not confirm the reservation" >&2; exit 1; }
 echo "ok: held seat $seat and confirmed the purchase through the gateway"
 
+curl -fsS http://127.0.0.1:3000/ | grep -q '<div id="root">' || { echo "fail: the web app is not served" >&2; exit 1; }
+echo "ok: web app served by the gateway"
+
+curl -fsS "http://127.0.0.1:3000/api/catalog/sessions/$session/seat-map" | grep -q "\"id\":\"$seat\",\"number\":[0-9]*,\"status\":\"SOLD\"" \
+  || { echo "fail: the seat map does not show seat $seat as sold" >&2; exit 1; }
+echo "ok: seat map shows seat $seat as sold"
+
+for _ in $(seq 1 30); do
+  curl -fsS "http://127.0.0.1:8025/api/v1/search?query=to:$email" | grep -q 'Reserva confirmada' && { echo "ok: confirmation e-mail delivered"; break; }
+  sleep 1
+done
+curl -fsS "http://127.0.0.1:8025/api/v1/search?query=to:$email" | grep -q 'Reserva confirmada' || { echo "fail: no confirmation e-mail" >&2; exit 1; }
+
 for _ in $(seq 1 30); do
   # Zero matches is expected while Prometheus discovers the services, so it must not abort the script.
   up=$({ curl -fsS http://127.0.0.1:9090/api/v1/targets || true; } | { grep -o '"health":"up"' || true; } | wc -l)
