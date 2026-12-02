@@ -4,6 +4,7 @@ import { Histogram, Registry, collectDefaultMetrics } from 'prom-client';
 export * from './db.js';
 export * from './migrate.js';
 export * from './amqp.js';
+export * from './auth.js';
 
 export interface ServiceOptions {
   name: string;
