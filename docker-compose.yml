@@ -87,6 +87,9 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-cineseat}:${POSTGRES_PASSWORD:-cineseat}@postgres:5432/reservations
       REDIS_URL: redis://redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-cineseat}:${RABBITMQ_PASSWORD:-cineseat}@rabbitmq:5672
+      JWKS_URL: http://gateway:3000/.well-known/jwks.json
+      PAYMENT_URL: http://payment:3003
+      HOLD_SECONDS: ${HOLD_SECONDS:-300}
 
   payment:
     <<: *service
