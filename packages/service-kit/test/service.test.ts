@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { createService } from '../src/index.js';
+import { Counter, createService } from '../src/index.js';
 
 describe('createService', () => {
   let app: FastifyInstance;
@@ -26,5 +26,14 @@ describe('createService', () => {
     expect(response.body).toMatch(
       /http_request_duration_seconds_count\{[^}]*service="demo"[^}]*route="\/health"[^}]*\} 1/,
     );
+  });
+
+  it('lets services register their own metrics on the same registry', async () => {
+    app = createService({ name: 'demo', logger: false });
+    new Counter({ name: 'demo_events_total', help: 'Demo events', registers: [app.metrics] }).inc(3);
+
+    const response = await app.inject({ method: 'GET', url: '/metrics' });
+
+    expect(response.body).toMatch(/demo_events_total\{service="demo"\} 3/);
   });
 });

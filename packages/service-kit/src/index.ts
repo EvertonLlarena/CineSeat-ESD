@@ -1,6 +1,8 @@
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { Histogram, Registry, collectDefaultMetrics } from 'prom-client';
 
+export { Counter, Gauge, Histogram, Registry } from 'prom-client';
+
 export * from './db.js';
 export * from './migrate.js';
 export * from './amqp.js';
@@ -11,6 +13,13 @@ export interface ServiceOptions {
   logger?: boolean;
 }
 
+declare module 'fastify' {
+  interface FastifyInstance {
+    /** Registry behind /metrics, where services register their own metrics. */
+    metrics: Registry;
+  }
+}
+
 /** Builds a Fastify app with the endpoints and metrics every CineSeat service must expose. */
 export function createService({ name, logger = true }: ServiceOptions): FastifyInstance {
   const app = Fastify({ logger });
@@ -18,6 +27,7 @@ export function createService({ name, logger = true }: ServiceOptions): FastifyI
   const registry = new Registry();
   registry.setDefaultLabels({ service: name });
   collectDefaultMetrics({ register: registry });
+  app.decorate('metrics', registry);
 
   const requestDuration = new Histogram({
     name: 'http_request_duration_seconds',
