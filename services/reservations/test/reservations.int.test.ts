@@ -71,6 +71,18 @@ describe('creating a reservation', () => {
     const { rows } = await pool.query("SELECT payload FROM outbox WHERE payload->>'reservationId' = $1", [reservation.id]);
     expect(rows.map((r) => r.payload.type)).toEqual(['seat.held']);
   });
+
+  it('ends the seat hold exactly when the reservation expires', async () => {
+    // The seat used to get a millisecond-truncated copy of the deadline, so it could be taken
+    // by someone else up to 1 ms before its reservation expired (found by experiment E1).
+    const { id } = (await reserve(await identity.tokenFor(), ['H1', 'H2'])).json();
+    const { rows } = await pool.query(
+      `SELECT count(*)::int AS n FROM session_seats s JOIN reservations r ON r.id = s.reservation_id
+       WHERE r.id = $1 AND s.hold_expires_at = r.expires_at`,
+      [id],
+    );
+    expect(rows[0].n).toBe(2);
+  });
 });
 
 describe('concurrency (criterion 1)', () => {

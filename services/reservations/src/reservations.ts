@@ -75,7 +75,7 @@ export class Reservations {
         const { rows } = await client.query<ReservationRow>(
           `INSERT INTO reservations
              (id, user_id, user_email, user_name, session_id, seat_ids, amount_cents, status, expires_at, idempotency_key)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'HELD', now() + make_interval(secs => $8), $9)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'HELD', date_trunc('milliseconds', now() + make_interval(secs => $8)), $9)
            RETURNING *`,
           [randomUUID(), user.id, user.email, user.name, session.id, seatIds, session.priceCents * seatIds.length, this.holdSeconds, idempotencyKey],
         );
