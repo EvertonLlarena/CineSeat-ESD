@@ -36,6 +36,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | P1 | Outbox | RabbitMQ parado por 50 s durante as compras | 106 compras confirmadas com o broker fora; 480 eventos publicados depois; 240 de 240 e-mails | Sim |
 | P2 | Retry e DLQ | Falha temporária e permanente do e-mail | Entrega após retry; DLQ após 3 tentativas; replay sem e-mail duplicado | Sim |
 | P3 | Gateway | Tokens inválidos, rajadas e portas expostas | 401 e 403 corretos; 429 por usuário e por IP; só o gateway publicado | Sim |
+| E1 | Estratégia de travamento | Atualização condicional, `SELECT FOR UPDATE` e lock no Redis, com a mesma carga | As três corretas; o lock no Redis teve a maior vazão (cerca de 20% acima). O experimento achou e corrigiu um defeito de prazo em Reservas | — |
 
 ## Critério 1: 0 vendas duplicadas
 
@@ -204,6 +205,49 @@ Depois do teste, a invariante da SAGA passou: as 16 cobranças sem resposta do p
 
 Para testar o token vencido, o Compose passou a repassar `ACCESS_TOKEN_TTL_SECONDS` ao gateway (padrão de 3.600 s, sem mudança de comportamento).
 
+## E1: estratégias de travamento do assento
+
+**Scripts:** `tests/load/e1-lock-strategies.sh` (k6: `criterion1-same-seat.js` e `e1-contention.js`). Reservas escolhe a estratégia por `SEAT_LOCK_STRATEGY`:
+
+- **`conditional` (padrão, ADR-001):** um único `UPDATE` com a condição de disponibilidade decide.
+- **`for_update`:** `SELECT ... FOR UPDATE` na linha do assento, checagem na aplicação e depois o `UPDATE`.
+- **`redis`:** um lock por assento no Redis (`SET NX PX`, na ordem fixa dos assentos), tomado antes da transação e liberado depois. Dentro do lock, o `UPDATE` não tem condição, então o lock é a única proteção. Um assento com lock ocupado recebe 409 na hora, sem esperar.
+
+**Cenários:** 3 réplicas de Reservas.
+
+- **Disputa extrema:** 1.000 tentativas simultâneas no mesmo assento (o critério 1).
+- **Disputa contínua:** 100 VUs por 60 s pedindo pares de assentos vizinhos numa área de 20 assentos, com reservas de 2 s, para que os assentos voltem à disputa o tempo todo.
+
+**Correção:** durante a disputa contínua, um trigger de teste grava o horário real (`clock_timestamp()`) de cada troca de dono de um assento. A verificação acusa qualquer troca que aconteceu antes do prazo do dono anterior.
+
+| Estratégia | Disputa extrema | Disputa contínua: vazão | p95 / p99 | Trocas de dono | Trocas antes do prazo |
+|---|---|---|---|---|---|
+| `conditional` | 1 vence, 999 recebem 409; p95 de 2,64 s | 640 req/s | 221 / 279 ms | 538 | 0 |
+| `for_update` | 1 vence, 999 recebem 409; p95 de 2,57 s | 682 req/s | 205 / 256 ms | 548 | 0 |
+| `redis` | 1 vence, 999 recebem 409; p95 de 2,12 s | 774 req/s | 188 / 234 ms | 534 | 0 |
+
+A tabela mostra a última execução. A vazão da disputa contínua nas três execuções foi:
+
+| Estratégia | 1ª | 2ª | 3ª |
+|---|---|---|---|
+| `conditional` | 583 req/s | 622 req/s | 640 req/s |
+| `for_update` | 504 req/s | 653 req/s | 682 req/s |
+| `redis` | 632 req/s | 763 req/s | 774 req/s |
+
+**Leitura:**
+
+- **Correção:** as três estratégias garantiram um único dono por assento em todos os cenários.
+- **Vazão:** o lock no Redis ficou à frente nas três execuções, porque recusa a disputa antes de abrir uma transação no Postgres. Entre `conditional` e `for_update` não há diferença consistente: a ordem mudou entre as execuções.
+- **Disputa extrema:** a latência é dominada pelas 1.000 conexões abertas ao mesmo tempo, e a diferença entre as estratégias fica dentro da variação entre execuções.
+- **Custo do Redis:** ele vira uma dependência a mais no caminho da venda. Se o Redis cair, as reservas falham, e um lock que vence (5 s) antes do fim da transação deixaria de proteger o assento. Por isso a estratégia padrão continua a `conditional`, que não depende de nada além do banco. Os números vão para o ADR-001.
+
+**Defeito encontrado pelo experimento:** a primeira execução, ainda com uma verificação mais simples, acusou reservas sobrepostas em todas as estratégias. A causa estava no código de Reservas, e não nas estratégias:
+
+- **O defeito:** o prazo do assento era gravado a partir do `Date` do JavaScript, com milissegundos, enquanto o prazo da reserva ficava com microssegundos no Postgres. O assento vencia até 1 ms antes da reserva.
+- **O risco:** nesse intervalo, outra pessoa podia pegá-lo. Se a primeira reserva pagasse justamente ali, seria confirmada sem assento.
+- **A correção:** o prazo passou a ser truncado em milissegundos no próprio `INSERT`, e um teste de integração garante que reserva e assento vencem no mesmo instante.
+- **A sobreposição restante:** uma única ocorrência no `for_update` na segunda execução era um falso positivo da verificação simples. Ela comparava o início da transação, que pode esperar na fila de locks, e não o momento real da troca. Por isso a verificação passou a usar o trigger.
+
 ## Painel do Grafana
 
 O painel **CineSeat** é provisionado automaticamente em http://localhost:3030 (pasta CineSeat), lendo o Prometheus:
@@ -239,6 +283,7 @@ docker compose up --build --detach --wait
 ./tests/resilience/p2-dlq.sh
 ./tests/resilience/p3-gateway.sh
 ./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
+./tests/load/e1-lock-strategies.sh             # cerca de 10 min: as três estratégias
 ```
 
 Cada script sobe o ambiente no perfil de que precisa (réplicas, cache, prazos), apaga os dados de teste e confere o resultado no banco, nas métricas ou no Mailpit. O resumo do k6 fica em `tests/results/`, que não é versionado. Para usar outro projeto do Compose, defina `COMPOSE_PROJECT_NAME`.
