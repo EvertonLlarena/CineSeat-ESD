@@ -4,7 +4,7 @@ import httpProxy from '@fastify/http-proxy';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { LoginRequest, RegisterRequest, parseOrReply } from '@cineseat/contracts';
-import { authenticate, createKeySource, createService, verifyAccessToken, type Pool } from '@cineseat/service-kit';
+import { Counter, authenticate, createKeySource, createService, verifyAccessToken, type Pool } from '@cineseat/service-kit';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { signAccessToken, type SigningKeys } from './keys.js';
@@ -15,6 +15,9 @@ export interface GatewayOptions {
   keys: SigningKeys;
   catalogUrl: string;
   reservationsUrl: string;
+  /** A second version of Reservations that receives canaryWeight percent of its traffic. */
+  reservationsCanaryUrl?: string;
+  canaryWeight?: number;
   paymentUrl?: string;
   notificationsUrl?: string;
   /** Folder with the built web app, served at the root. */
@@ -27,6 +30,8 @@ export interface GatewayOptions {
 }
 
 const UNLIMITED_PATHS = ['/health', '/metrics', '/.well-known/jwks.json'];
+type Release = 'stable' | 'canary';
+const isWeight = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 100;
 const STATIC_FILE = /^\/(assets\/|favicon|[^/]+\.(?:js|css|svg|png|ico|webmanifest)$)/;
 
 export async function buildApp(options: GatewayOptions): Promise<FastifyInstance> {
@@ -87,15 +92,50 @@ export async function buildApp(options: GatewayOptions): Promise<FastifyInstance
   });
 
   await app.register(httpProxy, { upstream: options.catalogUrl, prefix: '/api/catalog', rewritePrefix: '' });
+  // Canary release of Reservations: each request goes to the canary with probability
+  // weight/100, decided once per request. The weight changes at runtime through the admin
+  // route below, so a bad canary is rolled back without a restart.
+  const initialWeight = options.canaryWeight ?? 0;
+  if (!isWeight(initialWeight)) throw new Error(`CANARY_WEIGHT must be an integer from 0 to 100, not ${initialWeight}`);
+  const canary = { weight: options.reservationsCanaryUrl ? initialWeight : 0 };
+  const releaseOf = new WeakMap<object, Release>();
+  const responses = new Counter({
+    name: 'gateway_reservations_responses_total',
+    help: 'Responses from Reservations through the gateway, by release and status class',
+    labelNames: ['release', 'code_class'],
+    registers: [app.metrics],
+  });
+  app.addHook('onResponse', async (request, reply) => {
+    const release = releaseOf.get(request);
+    if (release) responses.inc({ release, code_class: `${Math.floor(reply.statusCode / 100)}xx` });
+  });
+
+  // No fixed upstream: with one, reply-from would pin every request to that origin.
   await app.register(httpProxy, {
-    upstream: options.reservationsUrl,
+    upstream: '',
     prefix: '/api/reservations',
     rewritePrefix: '/reservations',
+    replyOptions: {
+      getUpstream: (request) => {
+        const release: Release = options.reservationsCanaryUrl && Math.random() * 100 < canary.weight ? 'canary' : 'stable';
+        releaseOf.set(request, release);
+        return release === 'canary' ? options.reservationsCanaryUrl! : options.reservationsUrl;
+      },
+    },
   });
 
   // Administrative routes for the demo panel. Only admins pass; the services behind them
   // are not published outside the Compose network.
   const adminOnly = authenticate(verifyKeys, { role: 'admin' });
+  app.get('/api/admin/canary', { preHandler: adminOnly }, async () => ({ enabled: Boolean(options.reservationsCanaryUrl), ...canary }));
+  app.put('/api/admin/canary', { preHandler: adminOnly }, async (request, reply) => {
+    if (!options.reservationsCanaryUrl) return reply.code(409).send({ error: 'canary_disabled', message: 'RESERVATIONS_CANARY_URL is not set' });
+    const weight = (request.body as { weight?: unknown } | undefined)?.weight;
+    if (!isWeight(weight)) return reply.code(400).send({ error: 'invalid_weight', message: 'weight must be an integer from 0 to 100' });
+    canary.weight = weight;
+    request.log.info({ weight: canary.weight }, 'canary weight changed');
+    return { enabled: true, ...canary };
+  });
   const adminTargets = [
     ['/api/admin/payment', options.paymentUrl],
     ['/api/admin/notifications', options.notificationsUrl],

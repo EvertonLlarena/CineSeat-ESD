@@ -15,6 +15,8 @@ const app = await buildApp({
   keys: await generateSigningKeys(),
   catalogUrl: requireEnv('CATALOG_URL'),
   reservationsUrl: requireEnv('RESERVATIONS_URL'),
+  reservationsCanaryUrl: process.env.RESERVATIONS_CANARY_URL || undefined,
+  canaryWeight: Number(process.env.CANARY_WEIGHT ?? 0),
   paymentUrl: process.env.PAYMENT_URL,
   notificationsUrl: process.env.NOTIFICATIONS_URL,
   webRoot: process.env.WEB_ROOT ?? new URL('../../../apps/web/dist', import.meta.url).pathname,

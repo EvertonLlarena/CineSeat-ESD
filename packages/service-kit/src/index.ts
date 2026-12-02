@@ -12,7 +12,13 @@ export * from './auth.js';
 export interface ServiceOptions {
   name: string;
   logger?: boolean;
+  /** Version label added to every metric (RELEASE), e.g. "canary". */
+  release?: string;
+  /** Share of requests answered 500 on purpose (FAULT_ERROR_RATE), to rehearse a bad canary. */
+  faultErrorRate?: number;
 }
+
+const PROBES = new Set(['/health', '/metrics']);
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -22,11 +28,16 @@ declare module 'fastify' {
 }
 
 /** Builds a Fastify app with the endpoints and metrics every CineSeat service must expose. */
-export function createService({ name, logger = true }: ServiceOptions): FastifyInstance {
+export function createService({
+  name,
+  logger = true,
+  release = process.env.RELEASE,
+  faultErrorRate = Number(process.env.FAULT_ERROR_RATE ?? 0),
+}: ServiceOptions): FastifyInstance {
   const app = Fastify({ logger });
 
   const registry = new Registry();
-  registry.setDefaultLabels({ service: name });
+  registry.setDefaultLabels({ service: name, ...(release ? { release } : {}) });
   collectDefaultMetrics({ register: registry });
   app.decorate('metrics', registry);
 
@@ -55,7 +66,16 @@ export function createService({ name, logger = true }: ServiceOptions): FastifyI
     );
   });
 
-  app.get('/health', async () => ({ status: 'ok', service: name }));
+  // Health checks and scrapes are spared, so a faulty version stays up and observable.
+  if (faultErrorRate > 0) {
+    app.addHook('onRequest', async (request, reply) => {
+      if (!PROBES.has(request.url.split('?')[0] ?? '') && Math.random() < faultErrorRate) {
+        return reply.code(500).send({ error: 'injected_failure' });
+      }
+    });
+  }
+
+  app.get('/health', async () => ({ status: 'ok', service: name, ...(release ? { release } : {}) }));
 
   app.get('/metrics', async (_request, reply) => {
     reply.header('content-type', registry.contentType);
