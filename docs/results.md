@@ -30,6 +30,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | 2 | p95 < 300 ms no mapa | 200 VUs por 5 min, com 1 compra por segundo | p95 de 7,6 ms com cache e 12,7 ms sem cache | Sim |
 | E2 | Quanto o cache ajuda | Mesma carga, com e sem cache | Acerto de 98,9%; leituras em Reservas caem de 48.936 para 448 (-99%) | — |
 | 3 | 100% compensado | 1.000 compras com 30% de recusas, erros do provedor, réplica morta e timeouts | 561 confirmadas, todas com cobrança aprovada; 439 desfeitas; 0 presas; invariante limpa nas 4 rodadas | Sim |
+| 4 | Liberação em até 5 s | 300 reservas abandonadas, 3 réplicas | p95 de 1,08 s, máximo de 1,41 s; 300 de 300 em até 5 s | Sim |
 | 6 | Idempotência | 50 reenvios simultâneos e 50 pagamentos simultâneos | 1 reserva e 1 cobrança | Sim |
 
 ## Critério 1: 0 vendas duplicadas
@@ -99,6 +100,21 @@ Nas 4 rodadas, as 7 verificações da invariante passaram, e as cobranças aprov
 
 **Observação:** numa execução anterior, sem o reinício das réplicas entre as rodadas, uma réplica herdou o circuito em meio-aberto da rodada 4 da execução de antes. No meio-aberto, o `opossum` deixa passar uma única chamada de teste por vez; com a cobrança de 1 s, os pedidos simultâneos que chegaram à mesma réplica durante esse teste receberam 503. Todas essas reservas foram compensadas, mas o efeito entra no critério 5.
 
+## Critério 4: liberação em até 5 s
+
+**Script:** `tests/resilience/criterion4-release.sh`.
+
+**Cenário:** 3 réplicas de Reservas com `HOLD_SECONDS=10`. 300 reservas de um assento cada, criadas a 30 por segundo e abandonadas sem pagamento.
+
+| Medida | Resultado |
+|---|---|
+| Reservas liberadas por prazo | 300 de 300 |
+| Atraso entre o prazo e a liberação (banco) | p50 de 0,45 s, p95 de 1,08 s, máximo de 1,41 s |
+| Liberações em até 5 s (histograma `seat_release_delay_seconds`, somado nas 3 réplicas) | 300 de 300 |
+| Assentos livres depois | 360 de 360 |
+
+**Leitura:** a varredura roda a cada 1 s, então o atraso esperado é de até cerca de 1 s mais o tempo da transação. As 3 réplicas varrem ao mesmo tempo, e a atualização condicional garante que cada reserva seja liberada uma única vez. O mapa de assentos já mostra uma reserva vencida como livre antes da varredura, porque a consulta compara o prazo com a hora atual.
+
 ## Critério 6: idempotência
 
 **Script:** `tests/load/criterion6-idempotency.sh` (k6: `criterion6-idempotency.js`).
@@ -143,6 +159,7 @@ docker compose up --build --detach --wait
 ./tests/load/criterion1-same-seat.sh
 ./tests/load/criterion2-seat-map.sh            # cerca de 12 min: com e sem cache
 ./tests/resilience/criterion3-saga.sh          # cerca de 15 min: 4 rodadas de 250 compras
+./tests/resilience/criterion4-release.sh
 ./tests/load/criterion6-idempotency.sh
 ./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
 ```
