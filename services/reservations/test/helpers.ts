@@ -41,6 +41,9 @@ export async function createIdentity(): Promise<{ keys: KeySource; tokenFor(user
 export class FakePayments implements PaymentPort {
   circuitOpen = false;
   retryAfterSeconds = 15;
+  get circuitState() {
+    return this.circuitOpen ? ('open' as const) : ('closed' as const);
+  }
   next: ChargeResult = { outcome: 'approved' };
   lookupFails = false;
   readonly statuses = new Map<string, PaymentStatus>();

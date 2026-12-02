@@ -89,6 +89,12 @@ export function buildApp(options: ReservationOptions): FastifyInstance & { saga:
     }
   });
 
+  // Internal: what the demo panel shows, reached only through the gateway's admin routes.
+  app.get('/admin/status', async () => {
+    const { rows } = await options.pool.query<{ n: number }>('SELECT count(*)::int AS n FROM outbox WHERE published_at IS NULL');
+    return { circuit: payments.circuitState, outboxPending: rows[0]!.n };
+  });
+
   // Internal: the Catalog composes the seat map from the layout and these states.
   app.get('/internal/sessions/:id/seats', async (request, reply) => {
     const params = IdParams.safeParse(request.params);

@@ -198,3 +198,12 @@ describe('recovery sweeper', () => {
     await shortHolds.close();
   });
 });
+
+describe('admin status', () => {
+  it('reports the circuit state and the events waiting in the outbox', async () => {
+    payments.circuitOpen = true;
+    const status = (await app.inject({ url: '/admin/status' })).json();
+    expect(status.circuit).toBe('open');
+    expect(status.outboxPending).toBeGreaterThan(0);
+  });
+});
