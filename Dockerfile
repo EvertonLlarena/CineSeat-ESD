@@ -4,6 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages ./packages
 COPY services ./services
+COPY apps ./apps
 RUN npm ci
 RUN npm run build
 RUN npm prune --omit=dev
@@ -19,6 +20,8 @@ RUN apk upgrade --no-cache \
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/services ./services
+# The gateway serves the web app's static build; no other service reads it.
+COPY --from=build /app/apps/web/dist ./apps/web/dist
 USER node
 HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=10 \
   CMD wget -qO- "http://127.0.0.1:${PORT}/health" > /dev/null || exit 1
