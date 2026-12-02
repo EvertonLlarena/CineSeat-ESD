@@ -38,6 +38,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | P3 | Gateway | Tokens inválidos, rajadas e portas expostas | 401 e 403 corretos; 429 por usuário e por IP; só o gateway publicado | Sim |
 | E1 | Estratégia de travamento | Atualização condicional, `SELECT FOR UPDATE` e lock no Redis, com a mesma carga | As três corretas; o lock no Redis teve a maior vazão (cerca de 20% acima). O experimento achou e corrigiu um defeito de prazo em Reservas | — |
 | Tracing | Tracing distribuído | Uma compra pelo gateway | Um único trace com 28 spans nos 5 serviços, atravessando o RabbitMQ pelo Outbox | Sim |
+| Supply chain | Imagens assinadas com SBOM | Job `publish` do CI na `main` | Pronto e validado localmente; roda na primeira atualização da `main` | Pendente |
 
 ## Critério 1: 0 vendas duplicadas
 
@@ -281,6 +282,27 @@ Os outros 22 spans são consultas ao Postgres e chamadas ao Redis. Os 250 ms ent
 
 **Não medido:** o custo do tracing na latência. Os critérios 1 a 6, os testes P1 a P3 e a primeira execução do E1 rodaram sem tracing. A segunda e a terceira execuções do E1 e o Canary rodaram com tracing ligado, que agora é o padrão do Compose. Por isso, as latências desses dois grupos não devem ser comparadas entre si.
 
+## Supply chain
+
+**Onde:** job `publish` do `.github/workflows/ci.yml` e `scripts/verify-images.sh`.
+
+**Fluxo:** o job só roda em push na `main`, depois que os 5 jobs do CI passam. Para cada um dos 5 serviços, ele:
+
+1. publica a imagem em `ghcr.io/evertonllarena/cineseat-<serviço>`, com as tags `sha-<commit>` e `latest`;
+2. gera o SBOM em CycloneDX com o Trivy;
+3. assina a imagem com Cosign em modo keyless, pela identidade OIDC do GitHub, sem chave guardada;
+4. anexa o SBOM como atestado assinado.
+
+`scripts/verify-images.sh` confere a assinatura e o atestado usando só Docker, e exige que a identidade seja a do workflow de CI na `main`.
+
+**Validado localmente:**
+
+- `actionlint` sem erros.
+- O Semgrep com a configuração do CI está limpo. A primeira versão usava um workflow separado, disparado por `workflow_run`, e foi bloqueada pela regra `workflow-run-target-code-checkout`. Em vez de silenciar o alerta, a publicação virou um job do próprio CI.
+- Trivy sem achados HIGH ou CRITICAL, no repositório e na imagem.
+
+**Pendente:** a publicação de verdade só acontece quando a `main` avançar, e a verificação com `verify-images.sh` vem depois disso. O GHCR cria os pacotes como privados, então o dono do repositório precisa torná-los públicos para que outras pessoas possam verificá-los.
+
 ## Painel do Grafana
 
 O painel **CineSeat** é provisionado automaticamente em http://localhost:3030 (pasta CineSeat), lendo o Prometheus:
@@ -317,6 +339,7 @@ docker compose up --build --detach --wait
 ./tests/resilience/p3-gateway.sh
 ./tests/resilience/saga-invariant.sh           # só a verificação, a qualquer momento
 ./tests/load/e1-lock-strategies.sh             # cerca de 10 min: as três estratégias
+./scripts/verify-images.sh                     # depois da publicação na main
 ```
 
 Cada script sobe o ambiente no perfil de que precisa (réplicas, cache, prazos), apaga os dados de teste e confere o resultado no banco, nas métricas ou no Mailpit. O resumo do k6 fica em `tests/results/`, que não é versionado. Para usar outro projeto do Compose, defina `COMPOSE_PROJECT_NAME`.
