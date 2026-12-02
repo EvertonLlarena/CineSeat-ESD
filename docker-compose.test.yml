@@ -4,6 +4,8 @@ name: cineseat-test
 services:
   postgres:
     image: postgres:17-alpine
+    # Test files run in parallel, each with its own connection pools.
+    command: [postgres, -c, max_connections=300]
     environment:
       POSTGRES_USER: cineseat
       POSTGRES_PASSWORD: cineseat
