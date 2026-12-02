@@ -1,9 +1,14 @@
 import { createService, type Pool } from '@cineseat/service-kit';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import type { SeatEvents } from './live.js';
+import type { SeatMapService } from './seat-map.js';
 
 export interface CatalogOptions {
   pool: Pool;
+  /** Built with the app's metrics registry. */
+  createSeatMap(app: FastifyInstance): { seatMap: SeatMapService; events: SeatEvents };
+  keepAliveMs?: number;
   logger?: boolean;
 }
 
@@ -21,8 +26,9 @@ interface SessionRow {
   rating: string;
 }
 
-export function buildApp({ pool, logger }: CatalogOptions): FastifyInstance {
+export function buildApp({ pool, createSeatMap, keepAliveMs = 15_000, logger }: CatalogOptions) {
   const app = createService({ name: 'catalog', logger });
+  const { seatMap, events } = createSeatMap(app);
 
   app.get('/movies', async () => {
     const { rows } = await pool.query<SessionRow>(
@@ -62,7 +68,44 @@ export function buildApp({ pool, logger }: CatalogOptions): FastifyInstance {
     };
   });
 
-  return app;
+  app.get('/sessions/:id/seat-map', async (request, reply) => {
+    const params = SessionParams.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'session_not_found' });
+    try {
+      const result = await seatMap.get(params.data.id);
+      if (!result) return reply.code(404).send({ error: 'session_not_found' });
+      return reply.header('x-cache', result.cache).send(result.map);
+    } catch (error) {
+      request.log.warn({ err: error }, 'seat states unavailable');
+      return reply.code(503).send({ error: 'seat_states_unavailable', message: 'Seat availability is temporarily unavailable' });
+    }
+  });
+
+  // Live seat changes as Server-Sent Events. The browser reconnects on its own.
+  app.get('/sessions/:id/events', async (request, reply) => {
+    const params = SessionParams.safeParse(request.params);
+    if (!params.success || !(await seatMap.exists(params.data.id))) return reply.code(404).send({ error: 'session_not_found' });
+
+    reply.hijack();
+    const stream = reply.raw;
+    stream.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    stream.write('retry: 3000\n\n');
+    const unsubscribe = events.subscribe(params.data.id, (change) => {
+      stream.write(`event: seats\ndata: ${JSON.stringify(change)}\n\n`);
+    });
+    const keepAlive = setInterval(() => stream.write(': keep-alive\n\n'), keepAliveMs);
+    request.raw.on('close', () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
+  });
+
+  return Object.assign(app, { seatMap, events });
 }
 
 function toMovie(row: SessionRow) {

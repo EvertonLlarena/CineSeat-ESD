@@ -1,14 +1,17 @@
 import { MOVIES, SESSIONS } from '@cineseat/contracts';
-import { createPool, runMigrations, type Pool } from '@cineseat/service-kit';
-import { createTestDatabase, type TestDatabase } from '@cineseat/service-kit/testing';
+import { AmqpClient, Registry, createPool, runMigrations, type Pool } from '@cineseat/service-kit';
+import { createTestDatabase, testInfra, type TestDatabase } from '@cineseat/service-kit/testing';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { SeatEvents } from '../src/live.js';
+import { SeatMapService } from '../src/seat-map.js';
 import { seedCatalog } from '../src/seed.js';
 
 let database: TestDatabase;
 let pool: Pool;
 let app: FastifyInstance;
+let amqp: AmqpClient;
 
 beforeAll(async () => {
   database = await createTestDatabase();
@@ -16,11 +19,20 @@ beforeAll(async () => {
   await runMigrations(pool, new URL('../migrations', import.meta.url).pathname);
   await seedCatalog(pool);
   await seedCatalog(pool); // a second start must not duplicate anything
-  app = buildApp({ pool, logger: false });
+  app = buildApp({
+    pool,
+    logger: false,
+    createSeatMap(fastify) {
+      amqp = new AmqpClient(testInfra.rabbitmqUrl, fastify.log);
+      const seatMap = new SeatMapService(pool, { fetch: async () => [] }, undefined, { enabled: false, ttlSeconds: 5 }, new Registry());
+      return { seatMap, events: new SeatEvents(amqp, seatMap, fastify.log, new Registry()) };
+    },
+  });
 });
 
 afterAll(async () => {
   await app.close();
+  await amqp.close();
   await pool.end();
   await database.drop();
 });
