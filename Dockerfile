@@ -25,4 +25,5 @@ COPY --from=build /app/apps/web/dist ./apps/web/dist
 USER node
 HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=10 \
   CMD wget -qO- "http://127.0.0.1:${PORT}/health" > /dev/null || exit 1
-CMD ["sh", "-c", "exec node services/${SERVICE}/dist/index.js"]
+# The tracing bootstrap loads first; it stays idle unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+CMD ["sh", "-c", "exec node --import @cineseat/service-kit/otel services/${SERVICE}/dist/index.js"]

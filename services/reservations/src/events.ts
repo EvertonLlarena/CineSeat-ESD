@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DomainEvent } from '@cineseat/contracts';
+import { context, propagation } from '@opentelemetry/api';
 import type { PoolClient } from '@cineseat/service-kit';
 
 type EventFields<T extends DomainEvent['type']> = Omit<Extract<DomainEvent, { type: T }>, 'type' | 'eventId' | 'occurredAt'>;
@@ -9,7 +10,17 @@ export function newEvent<T extends DomainEvent['type']>(type: T, fields: EventFi
   return DomainEvent.parse({ ...fields, type, eventId: randomUUID(), occurredAt: new Date().toISOString() });
 }
 
-/** Stores an event in the outbox, inside the caller's transaction. */
+/**
+ * Stores an event in the outbox, inside the caller's transaction, with the current trace
+ * context (none without tracing), so the relay can publish it in the same trace.
+ */
 export async function enqueue(client: PoolClient, event: DomainEvent): Promise<void> {
-  await client.query('INSERT INTO outbox (id, routing_key, payload) VALUES ($1, $2, $3)', [event.eventId, event.type, event]);
+  const traceContext: Record<string, string> = {};
+  propagation.inject(context.active(), traceContext);
+  await client.query('INSERT INTO outbox (id, routing_key, payload, trace_context) VALUES ($1, $2, $3, $4)', [
+    event.eventId,
+    event.type,
+    event,
+    Object.keys(traceContext).length > 0 ? traceContext : null,
+  ]);
 }

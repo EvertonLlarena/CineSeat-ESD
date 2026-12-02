@@ -1,9 +1,25 @@
+import { ROOT_CONTEXT, SpanKind, SpanStatusCode, context, propagation, trace, type Span } from '@opentelemetry/api';
 import amqp from 'amqplib';
 import type { Channel, ChannelModel, ConfirmChannel, ConsumeMessage } from 'amqplib';
 import type { FastifyBaseLogger } from 'fastify';
 
 export const EVENTS_EXCHANGE = 'cineseat.events';
 const RETRY_DELAY_MS = 1000;
+
+// Without a tracer provider (no OTEL_EXPORTER_OTLP_ENDPOINT) these spans are no-ops.
+const tracer = trace.getTracer('@cineseat/service-kit');
+
+async function traced<T>(span: Span, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    span.recordException(error as Error);
+    span.setStatus({ code: SpanStatusCode.ERROR });
+    throw error;
+  } finally {
+    span.end();
+  }
+}
 
 export type MessageHandler = (message: ConsumeMessage, channel: Channel) => Promise<void>;
 export type QueueSetup = (channel: Channel) => Promise<string>;
@@ -27,15 +43,28 @@ export class AmqpClient {
     return this.model !== undefined;
   }
 
+  /** Publishes in a producer span and carries the trace context in the message headers (W3C traceparent). */
   async publish(routingKey: string, payload: unknown, options: { messageId: string; headers?: Record<string, unknown> }): Promise<void> {
-    const channel = await this.getConfirmChannel();
-    channel.publish(EVENTS_EXCHANGE, routingKey, Buffer.from(JSON.stringify(payload)), {
-      persistent: true,
-      contentType: 'application/json',
-      messageId: options.messageId,
-      headers: options.headers,
-    });
-    await channel.waitForConfirms();
+    const attributes = {
+      'messaging.system': 'rabbitmq',
+      'messaging.destination.name': EVENTS_EXCHANGE,
+      'messaging.rabbitmq.destination.routing_key': routingKey,
+      'messaging.message.id': options.messageId,
+    };
+    return tracer.startActiveSpan(`publish ${routingKey}`, { kind: SpanKind.PRODUCER, attributes }, (span) =>
+      traced(span, async () => {
+        const headers: Record<string, unknown> = { ...options.headers };
+        propagation.inject(context.active(), headers);
+        const channel = await this.getConfirmChannel();
+        channel.publish(EVENTS_EXCHANGE, routingKey, Buffer.from(JSON.stringify(payload)), {
+          persistent: true,
+          contentType: 'application/json',
+          messageId: options.messageId,
+          headers,
+        });
+        await channel.waitForConfirms();
+      }),
+    );
   }
 
   /** Starts a consumer that survives broker restarts. The handler must ack or nack. */
@@ -52,7 +81,7 @@ export class AmqpClient {
           const queue = await setup(channel);
           await channel.consume(queue, (message) => {
             if (!message) return;
-            handler(message, channel).catch((error: unknown) => {
+            this.process(queue, message, () => handler(message, channel)).catch((error: unknown) => {
               this.log.error({ err: error, queue }, 'message handler failed, requeueing');
               try {
                 channel.nack(message, false, true);
@@ -70,6 +99,20 @@ export class AmqpClient {
       }
     };
     void run();
+  }
+
+  /** Runs the handler in a consumer span that continues the trace the publisher put in the headers. */
+  private process(queue: string, message: ConsumeMessage, handle: () => Promise<void>): Promise<void> {
+    const parent = propagation.extract(ROOT_CONTEXT, message.properties.headers ?? {});
+    const attributes = {
+      'messaging.system': 'rabbitmq',
+      'messaging.destination.name': queue,
+      'messaging.rabbitmq.destination.routing_key': message.fields.routingKey,
+      'messaging.message.id': String(message.properties.messageId ?? ''),
+    };
+    return tracer.startActiveSpan(`process ${message.fields.routingKey}`, { kind: SpanKind.CONSUMER, attributes }, parent, (span) =>
+      traced(span, handle),
+    );
   }
 
   /** Runs fn on a short-lived channel, for administrative work such as inspecting queues. */

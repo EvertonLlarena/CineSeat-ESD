@@ -37,6 +37,7 @@ Execução do [plano de testes](test-plan.md) no Projeto 03. Os números são me
 | P2 | Retry e DLQ | Falha temporária e permanente do e-mail | Entrega após retry; DLQ após 3 tentativas; replay sem e-mail duplicado | Sim |
 | P3 | Gateway | Tokens inválidos, rajadas e portas expostas | 401 e 403 corretos; 429 por usuário e por IP; só o gateway publicado | Sim |
 | E1 | Estratégia de travamento | Atualização condicional, `SELECT FOR UPDATE` e lock no Redis, com a mesma carga | As três corretas; o lock no Redis teve a maior vazão (cerca de 20% acima). O experimento achou e corrigiu um defeito de prazo em Reservas | — |
+| Tracing | Tracing distribuído | Uma compra pelo gateway | Um único trace com 28 spans nos 5 serviços, atravessando o RabbitMQ pelo Outbox | Sim |
 
 ## Critério 1: 0 vendas duplicadas
 
@@ -247,6 +248,38 @@ A tabela mostra a última execução. A vazão da disputa contínua nas três ex
 - **O risco:** nesse intervalo, outra pessoa podia pegá-lo. Se a primeira reserva pagasse justamente ali, seria confirmada sem assento.
 - **A correção:** o prazo passou a ser truncado em milissegundos no próprio `INSERT`, e um teste de integração garante que reserva e assento vencem no mesmo instante.
 - **A sobreposição restante:** uma única ocorrência no `for_update` na segunda execução era um falso positivo da verificação simples. Ela comparava o início da transação, que pode esperar na fila de locks, e não o momento real da troca. Por isso a verificação passou a usar o trigger.
+
+## Tracing distribuído
+
+**Onde:** `packages/service-kit/src/otel.ts` e `tracing.ts`, com o Jaeger no Compose (http://localhost:16686).
+
+- **Ativação:** os serviços sobem com `node --import @cineseat/service-kit/otel`. Sem `OTEL_EXPORTER_OTLP_ENDPOINT`, nada é ativado. No Compose, o endpoint aponta para o Jaeger.
+- **O que é instrumentado:**
+  - HTTP de entrada, com o span nomeado pela rota;
+  - `fetch` e o proxy do gateway, ambos via undici;
+  - Postgres e Redis.
+- **RabbitMQ:** o `AmqpClient` cria os spans de publicação e consumo e leva o `traceparent` nos cabeçalhos da mensagem.
+- **Outbox:** grava o contexto do trace junto com o evento (migração `002_outbox_trace_context.sql`), e o publicador publica dentro desse contexto. Sem isso, o trace terminaria na resposta HTTP.
+
+**Evidência:** uma compra feita pelo smoke test gerou um único trace com 28 spans nos 5 serviços:
+
+| Tempo | Serviço | Span |
+|---|---|---|
+| 0 ms | gateway | `POST /api/reservations/*` (35 ms) |
+| 3 ms | reservations | `POST /reservations/:id/pay` (30 ms) |
+| 16 ms | payment | `POST /payments` (8 ms) |
+| 252 ms | reservations | `publish reservation.confirmed`, feito pelo publicador do Outbox |
+| 254 ms | catalog | `process reservation.confirmed`, que invalida o cache |
+| 255 ms | notifications | `process reservation.confirmed` (63 ms), que envia o e-mail |
+
+Os outros 22 spans são consultas ao Postgres e chamadas ao Redis. Os 250 ms entre o pagamento e a publicação são o intervalo de polling do Outbox (200 ms).
+
+**Testes automatizados nesta fase:** 39 testes unitários e 88 de integração. A suíte de integração passou cinco vezes seguidas, depois de duas correções:
+
+- **Teste do publicador do Outbox:** era intermitente, porque esperava um tempo fixo pela fila. Agora espera a fila ser criada.
+- **Teste de SSE do Catálogo:** falhou uma única vez numa das execuções e não se repetiu.
+
+**Não medido:** o custo do tracing na latência. Os critérios 1 a 6, os testes P1 a P3 e a primeira execução do E1 rodaram sem tracing. A segunda e a terceira execuções do E1 e o Canary rodaram com tracing ligado, que agora é o padrão do Compose. Por isso, as latências desses dois grupos não devem ser comparadas entre si.
 
 ## Painel do Grafana
 

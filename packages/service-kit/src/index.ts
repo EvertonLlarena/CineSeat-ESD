@@ -1,3 +1,4 @@
+import { trace } from '@opentelemetry/api';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { Histogram, Registry, collectDefaultMetrics } from 'prom-client';
 
@@ -35,6 +36,12 @@ export function createService({ name, logger = true }: ServiceOptions): FastifyI
     labelNames: ['method', 'route', 'status_code'],
     buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.3, 0.5, 1, 2.5, 5],
     registers: [registry],
+  });
+
+  // Names the HTTP server span after the route ("POST /reservations/:id/pay"), not just the method.
+  app.addHook('onRequest', async (request) => {
+    const route = request.routeOptions.url;
+    if (route) trace.getActiveSpan()?.updateName(`${request.method} ${route}`).setAttribute('http.route', route);
   });
 
   app.addHook('onResponse', async (request, reply) => {
