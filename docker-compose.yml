@@ -99,6 +99,9 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-cineseat}:${POSTGRES_PASSWORD:-cineseat}@postgres:5432/payment
       REDIS_URL: redis://redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-cineseat}:${RABBITMQ_PASSWORD:-cineseat}@rabbitmq:5672
+      PAYMENT_DECLINE_RATE: ${PAYMENT_DECLINE_RATE:-0}
+      PAYMENT_ERROR_RATE: ${PAYMENT_ERROR_RATE:-0}
+      PAYMENT_LATENCY_MS: ${PAYMENT_LATENCY_MS:-0}
 
   notifications:
     <<: *service
