@@ -42,3 +42,17 @@ describe('runMigrations', () => {
     expect(rows[0].n).toBe(2);
   });
 });
+
+describe('createPool', () => {
+  it('survives the server terminating an idle connection', async () => {
+    const errors: Error[] = [];
+    const resilient = createPool(database.url, 2, (error) => errors.push(error));
+    const { rows } = await resilient.query('SELECT pg_backend_pid() AS pid');
+    await pool.query('SELECT pg_terminate_backend($1)', [rows[0].pid]);
+    await expect.poll(() => errors.length).toBe(1);
+
+    const again = await resilient.query('SELECT 1 AS ok');
+    expect(again.rows[0].ok).toBe(1);
+    await resilient.end();
+  });
+});

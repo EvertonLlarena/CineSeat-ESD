@@ -9,8 +9,17 @@ export function requireEnv(name: string): string {
   return value;
 }
 
-export function createPool(connectionString = requireEnv('DATABASE_URL'), max = 10): Pool {
-  return new pg.Pool({ connectionString, max });
+export function createPool(
+  connectionString = requireEnv('DATABASE_URL'),
+  max = 10,
+  onIdleError: (error: Error) => void = (error) => console.warn('postgres idle client error', error.message),
+): Pool {
+  const pool = new pg.Pool({ connectionString, max });
+  // Without this listener, a connection the server drops while idle (a restart, for
+  // instance) is an unhandled error that crashes the whole service. The pool already
+  // discards that client and opens a new one when needed.
+  pool.on('error', onIdleError);
+  return pool;
 }
 
 /** Runs fn inside a transaction, committing on success and rolling back on any error. */
