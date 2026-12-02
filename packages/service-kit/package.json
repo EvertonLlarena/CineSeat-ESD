@@ -9,13 +9,19 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
     }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "amqplib": "^2.4.3",
     "fastify": "^5.12.8",
+    "pg": "^8.23.1",
     "prom-client": "^15.1.3"
   }
 }
