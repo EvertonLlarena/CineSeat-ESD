@@ -138,9 +138,15 @@ O CI (GitHub Actions) roda em todo PR e em todo push para a `main`: lint, build 
 
 ## Ferramentas de IA utilizadas
 
-**Ferramentas:** Claude Code (modelo Claude Opus 5.5), usado no VS Code durante o Projeto 02. 
+**Ferramenta:** Claude Code, com o modelo Claude Opus 5.5, nos Projetos 02 e 03.
+- **Projeto 02:** usado no VS Code.
+- **Projeto 03:** usado no aplicativo desktop do Claude, na aba Code. As Fases 1 a 3 rodaram numa máquina Linux, e as Fases 4 a 6 num Windows com WSL (Ubuntu).
 
-**Onde atuou:**
+A IA executou Git, npm, Docker Compose, k6 (em contêiner), Semgrep, Trivy, `actionlint` e `shellcheck`. O painel de navegador do aplicativo foi usado para abrir os PRs e ler os logs do CI.
+
+### Onde atuou
+
+**Projeto 02 (documentação inicial):**
 
 | Parte | O que o Claude Code fez |
 |---|---|
@@ -150,26 +156,63 @@ O CI (GitHub Actions) roda em todo PR e em todo push para a `main`: lint, build 
 | Testes | Escreveu os testes automatizados e o `smoke.sh`, executou o ambiente e corrigiu as falhas apontadas pelo CI |
 | Git | Executou os commits e os pushes, depois da autorização da equipe |
 
-**Como foi orientada:** a IA recebeu a especificação do professor, a proposta da equipe e o repositório. A equipe pediu primeiro uma revisão crítica da proposta, e a IA só alterou arquivos depois que o plano foi aprovado. 
+**Projeto 03 (sistema, testes e documentação final):**
 
-**Fluxo de trabalho:** A IA sugeriu a divisão por frentes, e a equipe a confirmou. O autor de cada commit é o integrante responsável pela tarefa. Os 15 commits iniciais foram autorizados em lote, com a informação de que cada integrante havia revisado a sua parte. 
+| Fase | O que o Claude Code fez |
+|---|---|
+| 1 a 3 | Implementou os serviços, o frontend e os testes de integração. Rodou o ambiente e testou a aplicação no navegador com Playwright |
+| 4 | Escreveu os scripts do k6 e de resiliência, a verificação da invariante da SAGA e o painel do Grafana. Rodou todos os testes e redigiu [docs/results.md](docs/results.md) |
+| 5 | Implementou as três estratégias de travamento do E1, o tracing, a publicação assinada das imagens e o canary. Rodou os benchmarks |
+| 6 | Redigiu os ADRs, o C4, a stack, os padrões, os trade-offs, o roteiro da apresentação e o README. Esta seção ficou de fora |
+| Todas | Montou os commits por autor, fez os pushes, abriu os PRs e avançou a `main`, sempre depois da autorização da equipe |
 
-**Avaliação honesta:**
+### Como foi orientada
+
+- **Plano antes do código:** a IA propôs um plano do Projeto 03 em seis fases, com responsáveis e uma ordem de cortes. Nenhum arquivo mudou antes de a equipe aprovar o plano.
+- **Regras fixas:**
+  - nenhum commit, push, PR ou avanço da `main` sem autorização explícita;
+  - um autor por commit: o integrante dono da frente;
+  - antes de cada lote, a tabela de commits apresentada à equipe, com os arquivos, a mensagem e o responsável de cada um.
+- **Commits validados um a um:** cada lote foi montado antes num clone isolado, e cada commit intermediário compila e passa nos testes unitários. Isso corrige a limitação registrada no Projeto 02, quando só o resultado final era testado.
+- **Decisões que ficaram com a equipe:**
+  - o plano e os diferenciais a implementar;
+  - cada lote de commits, cada push e cada avanço da `main`;
+  - a primeira publicação de imagens no GHCR, que é pública;
+  - a divisão de frentes entre os integrantes;
+  - os cortes de escopo para caber no prazo da disciplina;
+  - a prioridade de manter a solução simples e verificável, sem abstrações desnecessárias.
+
+**Revisão pela equipe:** antes de autorizar cada lote, o integrante responsável pela frente revisava a tabela de commits, lia os diffs dos arquivos alterados e conferia a aderência aos requisitos e aos ADRs. Quando necessário, o ambiente e os testes eram executados localmente para validar o comportamento, e a equipe pedia ajustes na organização dos commits, na documentação ou na implementação antes do push.
+
+### Avaliação honesta
 
 - **O que funcionou:**
-  - A revisão apontou lacunas que viraram decisões documentadas: o Redis não garantia a venda única, o estado do assento não tinha dono, um timeout no pagamento não prova que a cobrança falhou, faltava frontend e alguns padrões não tinham teste. As mudanças estão em [docs/patterns.md](docs/patterns.md).
-  - Depois das correções abaixo, lint, testes, Docker Compose, Semgrep e Trivy passaram no CI.
-- **O que precisou ser corrigido:** a primeira versão foi verificada sem Docker, e dois defeitos só apareceram na primeira execução real do ambiente. Ambos foram corrigidos pela IA, depois de autorizados:
-  - O `smoke.sh` abortava enquanto o Prometheus ainda não tinha descoberto os serviços.
-  - O Trivy reprovou a imagem por 10 vulnerabilidades altas, vindas de gerenciadores de pacotes que os serviços não usam. A solução foi removê-los da imagem final, sem silenciar alertas.
+  - Os testes que a IA escreveu e rodou encontraram defeitos reais do sistema:
+    - **Prazo do assento** ([ADR-001](docs/adr/ADR-001-seat-source-of-truth.md)): o assento vencia até 1 ms antes da reserva. O E1 encontrou o defeito, que foi corrigido e ganhou um teste de regressão.
+    - **Testes intermitentes:** o do relay do Outbox esperava um tempo fixo pela fila; o primeiro teste do cliente de pagamento falhava em cerca de 1 de cada 7 rodadas, por um timeout de 200 ms. Depois da correção, este passou 30 vezes seguidas.
+    - **Publicação no GHCR:** a imagem do Catálogo falhou uma vez de forma transitória. Agora o CI repete o push e publica no máximo 2 imagens por vez.
+  - Resultados que contrariaram a expectativa entraram nos ADRs como ressalvas, sem ser escondidos: o Circuit Breaker não abre com tráfego baixo, e no meio-aberto só passa uma chamada de teste por vez ([ADR-003](docs/adr/ADR-003-sync-payment-async-events.md)).
+  - **Ganho prático para a equipe:** a IA acelerou significativamente a escrita de código repetitivo (estrutura do monorepo, Dockerfiles, pipelines de CI e scripts de carga), permitiu iterar rápido sobre cenários de falha e resiliência e ajudou na revisão crítica da arquitetura e na documentação estruturada dos trade-offs.
+- **O que precisou ser corrigido:** a IA errou e corrigiu, antes dos commits:
+  - **Critério 5:** a primeira versão do teste pagava em sequência e nunca abria o circuito. O teste passou a usar rajadas, e o resultado virou uma das ressalvas do ADR-003.
+  - **Critério 3:** na primeira versão, o `docker kill` não interrompia nenhuma cobrança. Numa execução seguinte, apareceram 503 inesperados, causados pelo meio-aberto herdado de uma rodada anterior.
+  - **Critério 6:** o helper do k6 mandava `content-type: application/json` sem corpo, e o Fastify recusava a requisição.
+  - **OpenTelemetry:** a instalação misturou as linhas 2.x e 3.x do SDK, o que desligava as instrumentações em silêncio. O problema foi diagnosticado com uma reprodução mínima.
+  - **E1:** uma verificação de sobreposição dava falso positivo e foi trocada por uma auditoria por trigger.
+  - **Teste P3:** acusou o Postgres e o Redis como expostos, porque o `docker compose port` responde `:0` para portas não publicadas.
+  - **Grafana:** fixar o `uid` do datasource derrubava um Grafana já existente.
+  - **Supply chain:** a primeira versão do workflow foi bloqueada pelo Semgrep do próprio CI. A IA redesenhou a publicação como um job do CI, em vez de silenciar o alerta.
+  - **Ajustes apontados pela equipe:** em alguns momentos, a IA sugeriu escopo ou complexidade acima do necessário para os critérios avaliados. A equipe também precisou corrigir a atribuição de arquivos por autor antes da montagem dos lotes de commits.
 - **O que foi descartado:**
-  - Nenhum artefato gerado foi rejeitado por inteiro: a equipe aprovou o plano e seguiu as recomendações da IA.
-  - Do que estava previsto na proposta, saiu o bloqueio de assentos no Redis.
-  - Entre as alternativas analisadas, ficaram de fora CDC com Debezium, Kubernetes, Service Mesh, Kafka, Event Sourcing e WebSocket.
-  - Canary e Blue-Green foram sugeridos como opcionais e não foram adotados nesta etapa.
+  - Propostas de refatorações amplas sem impacto direto nos requisitos da disciplina e adições de infraestrutura fora do plano aprovado foram descartadas. Nas entregas aceitas, a estrutura geral proposta foi mantida, com ajustes pontuais.
+  - Ficaram fora do escopo: Kubernetes, Service Mesh, Kafka, Event Sourcing e WebSocket, substituído por SSE ([ADR-007](docs/adr/ADR-007-sse-live-seat-map.md)).
 - **Limitações:**
-  - Os serviços ainda são esqueletos, então as decisões de arquitetura e os critérios de sucesso, também propostos ou revisados com a IA, só serão validados no Projeto 03.
-  - Os commits intermediários não foram testados um a um, apenas o resultado final.
+  - Os números de carga e resiliência vêm de uma única máquina, que rodava ao mesmo tempo o sistema e o k6.
+  - As Fases 1 a 3 e as Fases 4 a 6 rodaram em máquinas diferentes.
+  - O custo do tracing na latência não foi medido.
+  - Um teste de SSE do Catálogo falhou uma vez e não se repetiu, sem causa identificada.
+  - A IA escreveu a maior parte do código e dos testes. A revisão humana de cada commit foi declarada pela equipe a cada lote, e a IA não tem como verificar a profundidade dessa revisão.
+  - **Aprendizado e domínio da equipe:** delegar a escrita inicial à IA reduziu a prática manual em tarefas operacionais e de boilerplate (como sintaxe de workflows de CI e configuração de ferramentas), mas liberou tempo para focar no entendimento de arquitetura distribuída, invariantes de consistência, observabilidade e análise de trade-offs. Para a apresentação, cada integrante estudou os fluxos, os ADRs e os resultados dos testes da sua frente, garantindo domínio técnico para explicar as decisões e responder perguntas sem depender da ferramenta.
 
 ## Cronograma
 
