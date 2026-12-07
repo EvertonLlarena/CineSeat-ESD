@@ -21,7 +21,7 @@ O plano de 10 dias foi dividido em seis fases, cada uma terminando com revisão 
 | 3 | Eventos, cache e frontend | 03 a 05/12 | 01/12 | Antonio, Kaique, Deivily |
 | 4 | Testes de carga, resiliência e resultados | 05 a 07/12 | 02/12 | Antonio, com todos |
 | 5 | Diferenciais: E1, tracing, supply chain e canary | 07 a 08/12 | 02/12 | Everton, Antonio, Deivily, Lucas |
-| 6 | Documentação final e apresentação | 08 a 09/12 | Em andamento | Todos |
+| 6 | Documentação final e apresentação | 08 a 09/12 | 07/12 | Todos |
 | — | Ensaio cronometrado | 10/12 | — | Todos |
 | — | Entrega e apresentação | 11/12 | — | Todos |
 
