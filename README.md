@@ -220,4 +220,4 @@ A IA executou Git, npm, Docker Compose, k6 (em contêiner), Semgrep, Trivy, `act
 |---|---|---|
 | Projeto 01: grupo e tema | 09/10/2026 | Entregue |
 | Projeto 02: documentação inicial | 06/11/2026 | Entregue |
-| Projeto 03: sistema, testes e documentação final | 11/12/2026 | Em andamento |
+| Projeto 03: sistema, testes e documentação final | 11/12/2026 | Entregue |
