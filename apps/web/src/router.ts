@@ -23,6 +23,17 @@ export function usePath(): string {
   return useSyncExternalStore(subscribe, () => window.location.pathname);
 }
 
+/** The login page, coming back to `returnTo` after signing in. */
+export function loginPath(returnTo: string): string {
+  return returnTo === '/' || returnTo === '/entrar' ? '/entrar' : `/entrar?volta=${encodeURIComponent(returnTo)}`;
+}
+
+/** Where to go after signing in: only a path inside the app, never another site. */
+export function returnPath(): string {
+  const target = new URLSearchParams(window.location.search).get('volta');
+  return target && target.startsWith('/') && !target.startsWith('//') ? target : '/';
+}
+
 /** Plain links keep middle-click and keyboard behaviour; only same-tab clicks are intercepted. */
 export function onLinkClick(path: string) {
   return (event: React.MouseEvent<HTMLAnchorElement>) => {

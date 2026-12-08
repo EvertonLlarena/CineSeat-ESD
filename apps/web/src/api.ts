@@ -78,21 +78,27 @@ export async function api<T>(path: string, init: RequestInit & { idempotencyKey?
 function messageFor(status: number, data: Record<string, unknown>): string {
   switch (data.error) {
     case 'seat_unavailable':
-      return `O assento ${String(data.seatId)} acabou de ser reservado por outra pessoa.`;
+      return `O assento ${String(data.seatId)} acabou de ser escolhido por outra pessoa. Escolha outro.`;
     case 'invalid_credentials':
       return 'E-mail ou senha incorretos.';
     case 'email_taken':
-      return 'Este e-mail já está cadastrado.';
+      return 'Já existe uma conta com este e-mail. Tente entrar.';
     case 'reservation_expired':
-      return 'O prazo da reserva terminou e os assentos foram liberados.';
+      return 'O tempo para pagar acabou e os assentos foram liberados.';
+    case 'reservation_released':
+      return 'Esta reserva foi cancelada. Escolha os assentos de novo.';
+    case 'reservation_not_found':
+    case 'session_not_found':
+      return 'Não encontramos esta sessão.';
     case 'payment_unavailable':
-      return 'Os pagamentos estão indisponíveis no momento. Seus assentos continuam reservados.';
+      return 'O pagamento está fora do ar no momento. Seus assentos continuam guardados; tente de novo em instantes.';
     case 'invalid_request':
-      return 'Confira os dados informados.';
+      return 'Confira os dados e tente de novo.';
   }
-  if (status === 429) return 'Muitas requisições em pouco tempo. Aguarde um instante.';
-  if (status === 401) return 'Sua sessão expirou. Entre novamente.';
-  return 'Algo deu errado. Tente de novo em instantes.';
+  if (status === 429) return 'Muitas tentativas seguidas. Aguarde um pouco e tente de novo.';
+  if (status === 401) return 'Sua sessão expirou. Entre de novo.';
+  if (status === 403) return 'Você não tem acesso a esta área.';
+  return 'Não foi possível concluir agora. Tente de novo em instantes.';
 }
 
 // --- Domain types, as the gateway returns them ---
@@ -136,7 +142,24 @@ export interface Reservation {
 
 export const money = (cents: number) => (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-export const sessionDate = (iso: string) => {
-  const text = new Date(iso).toLocaleString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-  return text.charAt(0).toUpperCase() + text.slice(1);
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** "19:00" */
+export const timeLabel = (iso: string) => new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+/** "Sex, 18/12": short enough for a date tab. */
+export const dayLabel = (iso: string) => {
+  const date = new Date(iso);
+  const weekday = date.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+  return `${capitalize(weekday)}, ${date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`;
 };
+
+/** "Sexta-feira, 18 de dezembro, 19:00" */
+export const sessionDate = (iso: string) =>
+  capitalize(new Date(iso).toLocaleString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).replace(' às', ','));
+
+/** Calendar day in local time, used to group sessions by date. */
+export const dayKey = (iso: string) => new Date(iso).toLocaleDateString('sv-SE');
+
+/** A short, human code for a ticket, taken from the reservation id. */
+export const ticketCode = (id: string) => id.replace(/-/g, '').slice(0, 8).toUpperCase();

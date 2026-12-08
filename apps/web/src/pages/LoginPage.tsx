@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api, saveToken, type ApiError } from '../api';
+import { navigate, returnPath } from '../router';
 
 export function LoginPage({ onSignedIn }: { onSignedIn(): void }) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
@@ -20,6 +21,8 @@ export function LoginPage({ onSignedIn }: { onSignedIn(): void }) {
       const { data } = await api<{ accessToken: string }>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
       saveToken(data.accessToken);
       onSignedIn();
+      // On /entrar, go back to where the purchase started; elsewhere, stay on the page.
+      if (window.location.pathname === '/entrar') navigate(returnPath());
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
@@ -27,17 +30,19 @@ export function LoginPage({ onSignedIn }: { onSignedIn(): void }) {
     }
   }
 
+  function switchTo(next: 'login' | 'register') {
+    setMode(next);
+    setError(undefined);
+  }
+
   return (
     <section className="auth">
-      <div className="auth-intro">
-        <p className="eyebrow">Estreia hoje</p>
-        <h1>Escolha seu lugar antes que alguém escolha por você.</h1>
-        <p className="muted">Cada assento é vendido uma única vez, mesmo com centenas de pessoas tentando ao mesmo tempo. Você acompanha o mapa da sala ao vivo.</p>
-      </div>
       <form className="card auth-card" onSubmit={submit} aria-describedby={error ? 'auth-error' : undefined}>
+        <h1>{mode === 'login' ? 'Entre na sua conta' : 'Crie sua conta'}</h1>
+        <p className="muted">{mode === 'login' ? 'Para reservar assentos e ver seus ingressos.' : 'Leva menos de um minuto.'}</p>
         <div className="tabs" role="tablist" aria-label="Acesso">
-          <button type="button" role="tab" aria-selected={mode === 'login'} onClick={() => setMode('login')}>Entrar</button>
-          <button type="button" role="tab" aria-selected={mode === 'register'} onClick={() => setMode('register')}>Criar conta</button>
+          <button type="button" role="tab" aria-selected={mode === 'login'} onClick={() => switchTo('login')}>Entrar</button>
+          <button type="button" role="tab" aria-selected={mode === 'register'} onClick={() => switchTo('register')}>Criar conta</button>
         </div>
         {mode === 'register' && (
           <label>Nome<input name="name" required maxLength={100} autoComplete="name" /></label>
@@ -47,9 +52,9 @@ export function LoginPage({ onSignedIn }: { onSignedIn(): void }) {
           Senha
           <input name="password" type="password" required minLength={mode === 'register' ? 8 : 1} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} />
         </label>
-        {mode === 'register' && <p className="hint">Pelo menos 8 caracteres.</p>}
+        {mode === 'register' && <p className="hint">Mínimo de 8 caracteres.</p>}
         {error && <p id="auth-error" className="alert alert-error" role="alert">{error}</p>}
-        <button className="button" type="submit" disabled={busy}>{busy ? 'Aguarde…' : mode === 'login' ? 'Entrar' : 'Criar conta e entrar'}</button>
+        <button className="button" type="submit" disabled={busy}>{busy ? 'Aguarde…' : mode === 'login' ? 'Entrar' : 'Criar conta'}</button>
       </form>
     </section>
   );
