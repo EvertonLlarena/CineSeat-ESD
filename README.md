@@ -37,6 +37,29 @@ Em estreias de grandes filmes, muitos clientes disputam as mesmas poltronas ao m
 | Pagamento | Cobrança simulada e idempotente, com injeção de falhas |
 | Notificações | E-mails de confirmação e cancelamento, com retry, DLQ e reprocessamento |
 
+**Visão geral da arquitetura** (o detalhe está nos [diagramas C4](docs/architecture/c4.md)):
+
+```mermaid
+flowchart LR
+    browser["Navegador<br/>(aplicação web)"] -->|HTTPS, JWT| gateway["Gateway"]
+    gateway --> catalog["Catálogo"]
+    gateway --> reservations["Reservas"]
+    catalog -->|estado dos assentos| reservations
+    reservations -->|HTTP, timeout e<br/>Circuit Breaker| payment["Pagamento"]
+    reservations -->|Outbox| rabbit[("RabbitMQ")]
+    rabbit --> notifications["Notificações"]
+    rabbit -->|fanout| catalog
+    catalog -.->|SSE| browser
+    notifications --> mailpit["Mailpit"]
+    gateway --- redis[("Redis")]
+    catalog --- redis
+    catalog --- postgres[("PostgreSQL<br/>(um banco por serviço)")]
+    reservations --- postgres
+    payment --- postgres
+    notifications --- postgres
+    gateway --- postgres
+```
+
 ## Padrões arquiteturais
 
 - **API Gateway** com autenticação JWT e rate limiting
